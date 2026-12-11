@@ -1,0 +1,16 @@
+# Build artifacts
+**/build/
+**/.dart_tool/
+**/Pods/
+**/*.xcuserdata
+
+# Rust
+**/target/
+
+# Flutter
+apps/flutter/.flutter-plugins
+apps/flutter/.flutter-plugins-dependencies
+
+# OS
+.DS_Store
+Thumbs.db

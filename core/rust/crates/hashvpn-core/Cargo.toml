@@ -1,0 +1,13 @@
+[package]
+name = "hashvpn-core"
+description = "HashVPN core: node model, VLESS parsing, sing-box config generation"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+percent-encoding.workspace = true
+url.workspace = true
