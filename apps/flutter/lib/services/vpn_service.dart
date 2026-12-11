@@ -1,4 +1,4 @@
-import '../models/connection_state.dart';
+﻿import '../models/connection_state.dart';
 import '../models/node.dart';
 import '../models/traffic_stats.dart';
 
@@ -9,7 +9,7 @@ sealed class VpnEvent {
 
 class VpnStateEvent extends VpnEvent {
   const VpnStateEvent(this.state);
-  final ConnectionState state;
+  final VpnState state;
 }
 
 class VpnStatsEvent extends VpnEvent {
@@ -26,9 +26,9 @@ class VpnErrorEvent extends VpnEvent {
 /// Platform-agnostic VPN backend contract.
 ///
 /// Implementations:
-/// - `MockVpnService`  — debug-only state simulation, no real tunnel,
+/// - `MockVpnService`  鈥?debug-only state simulation, no real tunnel,
 ///   zero traffic data. Never used in release builds.
-/// - `FfiVpnService`   — talks to `hashvpn-core` via FFI (Phase 3+).
+/// - `FfiVpnService`   鈥?talks to `hashvpn-core` via FFI (Phase 3+).
 abstract class VpnService {
   Stream<VpnEvent> get events;
 
@@ -41,8 +41,7 @@ abstract class VpnService {
 
   Future<void> disconnect();
 
-  /// Measure node latency in ms. Returns null when the probe fails —
-  /// callers must distinguish failure from high latency.
+  /// Measure node latency in ms. Returns null when the probe fails 鈥?  /// callers must distinguish failure from high latency.
   Future<int?> testLatency(NodeConfig node);
 
   void dispose();

@@ -1,4 +1,4 @@
-import 'dart:async';
+﻿import 'dart:async';
 
 import 'package:flutter/foundation.dart';
 
@@ -9,7 +9,7 @@ import '../services/vpn_service.dart';
 import '../services/vpn_service_factory.dart';
 
 /// Single source of truth for the home screen.
-/// All displayed values come from [VpnService] events — the UI never
+/// All displayed values come from [VpnService] events 鈥?the UI never
 /// sets connection state optimistically.
 class VpnController extends ChangeNotifier {
   VpnController({VpnService? service})
@@ -20,7 +20,7 @@ class VpnController extends ChangeNotifier {
   final VpnService _service;
   late final StreamSubscription<VpnEvent> _sub;
 
-  ConnectionState _state = ConnectionState.disconnected;
+  VpnState _state = VpnState.disconnected;
   SpeedSample _speed = SpeedSample.zero;
   TrafficStats _stats = TrafficStats.zero;
   String? _error;
@@ -29,7 +29,7 @@ class VpnController extends ChangeNotifier {
   DateTime? _connectedAt;
   Timer? _tick;
 
-  ConnectionState get state => _state;
+  VpnState get state => _state;
   SpeedSample get speed => _speed;
   TrafficStats get stats => _stats;
   String? get error => _error;
@@ -39,7 +39,7 @@ class VpnController extends ChangeNotifier {
 
   Duration? get duration {
     final at = _connectedAt;
-    if (at == null || _state != ConnectionState.connected) return null;
+    if (at == null || _state != VpnState.connected) return null;
     return DateTime.now().difference(at);
   }
 
@@ -48,7 +48,7 @@ class VpnController extends ChangeNotifier {
       case VpnStateEvent(:final state):
         _state = state;
         _error = null;
-        if (state == ConnectionState.connected) {
+        if (state == VpnState.connected) {
           _connectedAt = DateTime.now();
           _stats = TrafficStats.zero.copyWith(totalDown: _stats.totalDown, totalUp: _stats.totalUp);
           _tick ??= Timer.periodic(const Duration(seconds: 1), (_) => notifyListeners());
@@ -56,7 +56,7 @@ class VpnController extends ChangeNotifier {
           _connectedAt = null;
           _tick?.cancel();
           _tick = null;
-          if (state == ConnectionState.disconnected || state == ConnectionState.error) {
+          if (state == VpnState.disconnected || state == VpnState.error) {
             _speed = SpeedSample.zero;
           }
         }
@@ -64,7 +64,7 @@ class VpnController extends ChangeNotifier {
         _speed = speed;
         _stats = stats;
       case VpnErrorEvent(:final message):
-        _state = ConnectionState.error;
+        _state = VpnState.error;
         _error = message;
     }
     notifyListeners();
@@ -80,7 +80,7 @@ class VpnController extends ChangeNotifier {
     try {
       await _service.connect(node);
     } catch (e) {
-      _state = ConnectionState.error;
+      _state = VpnState.error;
       _error = e.toString();
       notifyListeners();
     }
@@ -97,10 +97,10 @@ class VpnController extends ChangeNotifier {
 
   Future<void> toggle() async {
     switch (_state) {
-      case ConnectionState.disconnected:
-      case ConnectionState.error:
+      case VpnState.disconnected:
+      case VpnState.error:
         await connect();
-      case ConnectionState.connected:
+      case VpnState.connected:
         await disconnect();
       default:
         break; // busy states ignore taps

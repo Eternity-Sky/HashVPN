@@ -1,6 +1,5 @@
 import 'package:flutter/foundation.dart';
 
-import '../models/node.dart';
 import 'ffi_vpn_service.dart';
 import 'mock_vpn_service.dart';
 import 'vpn_service.dart';

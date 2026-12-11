@@ -1,4 +1,4 @@
-import 'package:flutter/material.dart';
+﻿import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 
 import '../models/connection_state.dart';
@@ -45,7 +45,7 @@ class _HomePageState extends State<HomePage> {
     final c = context.watch<VpnController>();
     final theme = Theme.of(context);
     final node = c.selectedNode;
-    final connected = c.state == ConnectionState.connected;
+    final connected = c.state == VpnState.connected;
 
     final downRate = connected ? formatRate(c.speed.downBps) : '0 B/s';
     final upRate = connected ? formatRate(c.speed.upBps) : '0 B/s';
@@ -83,7 +83,7 @@ class _HomePageState extends State<HomePage> {
                 Text(
                   c.state.label,
                   style: theme.textTheme.titleMedium?.copyWith(
-                    color: c.state == ConnectionState.error
+                    color: c.state == VpnState.error
                         ? const Color(0xFFDC2626)
                         : theme.colorScheme.onSurfaceVariant,
                     fontWeight: FontWeight.w600,

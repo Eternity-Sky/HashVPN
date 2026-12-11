@@ -13,6 +13,9 @@ class FfiVpnService implements VpnService {
   Stream<VpnEvent> get events => const Stream.empty();
 
   @override
+  bool get isMock => false;
+
+  @override
   Future<void> connect(NodeConfig node) =>
       throw UnsupportedError('Rust core bridge not linked yet (Phase 3)');
 

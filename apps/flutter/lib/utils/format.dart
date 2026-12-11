@@ -19,7 +19,7 @@ String formatBytes(int bytes) {
     v /= 1024;
     i++;
   }
-  if (i == 0) return '${bytes} ${units[i]}';
+  if (i == 0) return '$bytes ${units[i]}';
   return '${v.toStringAsFixed(v >= 100 ? 0 : 1)} ${units[i]}';
 }
 

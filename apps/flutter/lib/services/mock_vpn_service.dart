@@ -1,4 +1,4 @@
-import 'dart:async';
+﻿import 'dart:async';
 
 import '../models/connection_state.dart';
 import '../models/node.dart';
@@ -8,12 +8,12 @@ import 'vpn_service.dart';
 ///
 /// It exercises the UI state machine (connecting -> connected ->
 /// disconnecting -> disconnected) but performs NO networking and
-/// reports ZERO traffic — never fabricated numbers. It exists solely
+/// reports ZERO traffic 鈥?never fabricated numbers. It exists solely
 /// so the interface can be developed before Phase 3 wires the Rust
 /// core. Release builds never instantiate this class.
 class MockVpnService implements VpnService {
   final _events = StreamController<VpnEvent>.broadcast();
-  ConnectionState _state = ConnectionState.disconnected;
+  VpnState _state = VpnState.disconnected;
   Timer? _connectTimer;
 
   @override
@@ -24,28 +24,28 @@ class MockVpnService implements VpnService {
 
   @override
   Future<void> connect(NodeConfig node) async {
-    if (_state != ConnectionState.disconnected &&
-        _state != ConnectionState.error) {
+    if (_state != VpnState.disconnected &&
+        _state != VpnState.error) {
       return;
     }
-    _setState(ConnectionState.connecting);
+    _setState(VpnState.connecting);
     _connectTimer = Timer(const Duration(milliseconds: 800), () {
-      _setState(ConnectionState.connected);
+      _setState(VpnState.connected);
     });
   }
 
   @override
   Future<void> disconnect() async {
     _connectTimer?.cancel();
-    if (_state == ConnectionState.disconnected) return;
-    _setState(ConnectionState.disconnecting);
-    _setState(ConnectionState.disconnected);
+    if (_state == VpnState.disconnected) return;
+    _setState(VpnState.disconnecting);
+    _setState(VpnState.disconnected);
   }
 
   @override
   Future<int?> testLatency(NodeConfig node) async => null;
 
-  void _setState(ConnectionState s) {
+  void _setState(VpnState s) {
     _state = s;
     _events.add(VpnStateEvent(s));
   }

@@ -1,4 +1,4 @@
-import 'package:flutter/material.dart';
+﻿import 'package:flutter/material.dart';
 
 import '../models/connection_state.dart';
 
@@ -7,29 +7,29 @@ import '../models/connection_state.dart';
 class ConnectButton extends StatelessWidget {
   const ConnectButton({super.key, required this.state, required this.onTap});
 
-  final ConnectionState state;
+  final VpnState state;
   final VoidCallback onTap;
 
   @override
   Widget build(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
     final (Color bg, Color fg, IconData icon) = switch (state) {
-      ConnectionState.connected => (
+      VpnState.connected => (
           const Color(0xFF16A34A),
           Colors.white,
           Icons.link_rounded,
         ),
-      ConnectionState.connecting ||
-      ConnectionState.reconnecting =>
+      VpnState.connecting ||
+      VpnState.reconnecting =>
         (scheme.surfaceContainerHighest, scheme.primary, Icons.sync_rounded),
-      ConnectionState.disconnecting =>
+      VpnState.disconnecting =>
         (scheme.surfaceContainerHighest, scheme.onSurfaceVariant, Icons.sync_rounded),
-      ConnectionState.error => (const Color(0xFFDC2626), Colors.white, Icons.error_outline_rounded),
-      ConnectionState.disconnected =>
+      VpnState.error => (const Color(0xFFDC2626), Colors.white, Icons.error_outline_rounded),
+      VpnState.disconnected =>
         (scheme.surfaceContainerHighest, scheme.onSurface, Icons.power_settings_new_rounded),
     };
 
-    final busy = state.isBusy || state == ConnectionState.disconnecting;
+    final busy = state.isBusy || state == VpnState.disconnecting;
 
     return Semantics(
       button: true,
