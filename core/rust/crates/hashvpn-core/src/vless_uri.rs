@@ -139,12 +139,22 @@ fn build_transport(
             host: get_list("host"),
             path: get("path"),
         },
-        "ws" | "websocket" => TransportConfig::WebSocket {
-            path: get("path"),
-            headers: headers("header."),
-            max_early_data: get("ed").and_then(|v| v.parse().ok()),
-            early_data_header_name: get("eh"),
-        },
+        "ws" | "websocket" => {
+            // In VLESS share links `host=` is the WebSocket Host header
+            // (not the TCP target — that is the URI authority).
+            let mut headers = headers("header.");
+            if let Some(h) = get("host") {
+                if !headers.contains_key("Host") && !headers.contains_key("host") {
+                    headers.insert("Host".into(), h);
+                }
+            }
+            TransportConfig::WebSocket {
+                path: get("path"),
+                headers,
+                max_early_data: get("ed").and_then(|v| v.parse().ok()),
+                early_data_header_name: get("eh"),
+            }
+        }
         "grpc" => TransportConfig::Grpc {
             service_name: get("serviceName"),
             idle_timeout: get("idleTimeout").and_then(|v| v.parse().ok()),
@@ -216,10 +226,13 @@ pub fn to_vless_uri(node: &NodeConfig) -> String {
                     q.push(("path".into(), p.clone()));
                 }
             }
-            TransportConfig::WebSocket { path, .. } => {
+            TransportConfig::WebSocket { path, headers, .. } => {
                 q.push(("type".into(), "ws".into()));
                 if let Some(p) = path {
                     q.push(("path".into(), p.clone()));
+                }
+                if let Some(h) = headers.get("Host").or_else(|| headers.get("host")) {
+                    q.push(("host".into(), h.clone()));
                 }
             }
             TransportConfig::Grpc { service_name, .. } => {

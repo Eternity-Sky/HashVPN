@@ -1,6 +1,5 @@
 import 'package:flutter/material.dart';
-
-import '../utils/format.dart';
+import 'dart:ui' show FontFeature;
 
 /// One labeled number. Used for speed, totals, ping and duration.
 class StatItem extends StatelessWidget {
