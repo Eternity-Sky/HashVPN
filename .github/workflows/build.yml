@@ -298,46 +298,10 @@ jobs:
           </html>
           EOF
           cat site/version.json
-      # Best-effort mirror of the release files onto our Worker — the
-      # app's primary download path is GitHub Releases + gh-proxy.
-      # Never fail the build over this.
-      - name: Mirror release files to Worker (KV)
-        continue-on-error: true
-        env:
-          ADMIN_KEY: ${{ secrets.HASHVPN_ADMIN_KEY }}
-        run: |
-          DL="https://123.s5a.cc.cd"
-          AUTH="Authorization: Bearer $ADMIN_KEY"
-
-          # Workers caps request bodies, so upload in 8 MiB parts.
-          upload() {
-            local file="$1" type="$2"
-            rm -rf /tmp/up && mkdir -p /tmp/up
-            split -b 8M -d "$file" "/tmp/up/part_"
-            local n=0
-            for p in /tmp/up/part_*; do
-              echo "  $type part $n ($(du -h "$p" | cut -f1))"
-              curl -fsS --retry 3 --max-time 300 -X PUT \
-                "$DL/api/admin/files/$type/part/$n" \
-                -H "$AUTH" --data-binary @"$p" > /dev/null || return 1
-              n=$((n+1))
-            done
-            curl -fsS --retry 3 --max-time 300 -X POST \
-              "$DL/api/admin/files/$type/finalize?n=$n" \
-              -H "$AUTH" -H "x-file-name: $(basename "$file")"
-          }
-
-          {
-            upload site/downloads/hashvpn-windows-x64.zip windows
-            upload site/downloads/hashvpn-android-arm64-v8a.apk android-arm64-v8a
-            upload site/downloads/hashvpn-android-armeabi-v7a.apk android-armeabi-v7a
-            upload site/downloads/hashvpn-android-x86_64.apk android-x86_64
-            upload site/downloads/hashvpn-android-arm64-v8a.apk android
-            curl -fsS --retry 3 --max-time 60 -X PUT "$DL/api/admin/version" \
-              -H "$AUTH" -H "content-type: application/json" \
-              --data-binary @site/version.json
-            echo "worker mirror done"
-          } || echo "::warning::worker mirror failed (non-fatal)"
+      # NOTE: no Worker/KV mirror step — each file upload costs dozens
+      # of KV writes and the free tier caps at 1k/day; the license
+      # system needs that quota. Downloads use GitHub Releases +
+      # gh-proxy mirrors instead.
       - name: Publish GitHub Release
         uses: softprops/action-gh-release@v2
         with:

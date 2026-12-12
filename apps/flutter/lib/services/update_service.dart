@@ -9,14 +9,13 @@ class UpdateService {
   UpdateService({List<String>? endpoints})
       : endpoints = endpoints ?? _defaultEndpoints;
 
-  /// Update check probes two sources in order: our own Worker, then
-  /// the GitHub release asset behind gh-proxy. First one that answers
-  /// wins; download URLs inside version.json are GitHub releases and
-  /// get their own mirror fallback at download time.
+  /// Update check probes ALL sources and keeps the NEWEST version —
+  /// a stale mirror (e.g. our Worker when its KV write quota is
+  /// exhausted) must never shadow a fresher GitHub release.
   static const _defaultEndpoints = [
-    'https://123.s5a.cc.cd/version.json',
     'https://gh-proxy.com/https://github.com/Eternity-Sky/HashVPN'
         '/releases/latest/download/version.json',
+    'https://123.s5a.cc.cd/version.json',
   ];
 
   final List<String> endpoints;
@@ -24,15 +23,20 @@ class UpdateService {
   Future<UpdateInfo> check() async {
     final pkg = await PackageInfo.fromPlatform();
     final current = pkg.version;
+    UpdateInfo? best;
     Object? lastError;
     for (final endpoint in endpoints) {
       try {
-        return await _checkOnce(endpoint, current);
+        final info = await _checkOnce(endpoint, current);
+        if (best == null ||
+            _compareSemver(info.latestVersion, best.latestVersion) > 0) {
+          best = info;
+        }
       } catch (e) {
         lastError = e;
       }
     }
-    return UpdateInfo.error('$lastError', current);
+    return best ?? UpdateInfo.error('$lastError', current);
   }
 
   Future<UpdateInfo> _checkOnce(String endpoint, String current) async {

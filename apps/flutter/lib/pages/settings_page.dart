@@ -55,21 +55,16 @@ class _SettingsPageState extends State<SettingsPage> {
   bool _checkingUpdate = false;
   bool _downloading = false;
 
-  /// All downloads go through our own Worker — single source, no
-  /// mirror hopping (mirror switching was what reset the progress
-  /// bar). Falls back to the canonical URL only for file types the
-  /// Worker doesn't host (e.g. the universal APK).
-  static String? _workerDlFor(String canonical) {
-    final seg = Uri.tryParse(canonical)?.pathSegments.lastOrNull ?? '';
-    const map = {
-      'hashvpn-windows-x64.zip': 'windows',
-      'hashvpn-android-arm64-v8a.apk': 'android-arm64-v8a',
-      'hashvpn-android-armeabi-v7a.apk': 'android-armeabi-v7a',
-      'hashvpn-android-x86_64.apk': 'android-x86_64',
-    };
-    final type = map[seg];
-    return type == null ? null : 'https://123.s5a.cc.cd/dl/$type';
-  }
+  /// Download mirrors for github.com release assets — first reachable
+  /// wins. Our Worker /dl/* is intentionally NOT used: its KV write
+  /// quota can't keep the files fresh, and a stale APK labeled as the
+  /// new version is worse than a slow mirror.
+  static const _mirrors = [
+    'https://gh-proxy.com/',
+    'https://ghfast.top/',
+    'https://ghproxy.net/',
+    '',
+  ];
 
   /// Expected byte size for [canonical], from version.json — keeps
   /// the progress bar determinate when the CDN strips Content-Length.
@@ -86,8 +81,10 @@ class _SettingsPageState extends State<SettingsPage> {
   }
 
   List<String> _downloadCandidates(String canonical) {
-    final worker = _workerDlFor(canonical);
-    return [worker ?? canonical];
+    return [
+      for (final m in _mirrors)
+        m.isEmpty ? canonical : '$m$canonical',
+    ];
   }
 
   Future<void> _checkForUpdates() async {
@@ -314,10 +311,22 @@ class _SettingsPageState extends State<SettingsPage> {
         progress.value = (r, t);
       }
 
-      // Up to 3 resume attempts on the single Worker URL — Range
-      // continues from the breakpoint so progress never rewinds.
+      // Probe mirrors in parallel — dead ones go last so we don't
+      // burn resume attempts on them. (The old jitter bug was
+      // duplicate downloads, not mirror order.)
+      final probeResults =
+          await Future.wait(candidates.map((u) => svc.probe(u)));
+      final ordered = [
+        for (var i = 0; i < candidates.length; i++)
+          if (probeResults[i]) candidates[i],
+        for (var i = 0; i < candidates.length; i++)
+          if (!probeResults[i]) candidates[i],
+      ];
+
+      // Up to 3 resume attempts per mirror — Range continues from the
+      // breakpoint so progress never rewinds on the same source.
       outer:
-      for (final url in candidates) {
+      for (final url in ordered) {
         for (var attempt = 0; attempt < 3; attempt++) {
           try {
             file = await svc.download(url, dest, onProgress,
