@@ -1,10 +1,14 @@
-﻿import 'package:flutter/material.dart';
+﻿import 'dart:io';
+
+import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
+import 'package:url_launcher/url_launcher.dart';
 
 import '../core/hashvpn_core.dart';
 import '../providers/node_catalog_controller.dart';
 import '../providers/theme_controller.dart';
 import '../providers/vpn_controller.dart';
+import '../services/update_service.dart';
 
 /// Settings: only options that are actually useful right now.
 class SettingsPage extends StatefulWidget {
@@ -35,6 +39,53 @@ class _SettingsPageState extends State<SettingsPage> {
     } catch (e) {
       return 'core unavailable: ${e is CoreException ? e.code : e}';
     }
+  }
+
+  Future<void> _checkForUpdates() async {
+    final messenger = ScaffoldMessenger.of(context);
+    final info = await UpdateService().check();
+    if (!mounted) return;
+
+    if (info.hasError) {
+      messenger.showSnackBar(
+          SnackBar(content: Text('Update check failed: ${info.error}')));
+      return;
+    }
+
+    await showDialog<void>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: Text(info.updateAvailable
+            ? 'Update available'
+            : 'You are up to date'),
+        content: Text(info.updateAvailable
+            ? 'Current: ${info.currentVersion}\n'
+                'Latest:  ${info.latestVersion}\n\n'
+                '${info.notes ?? ''}'
+            : 'Current: ${info.currentVersion}\n'
+                'Latest:  ${info.latestVersion}'),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(ctx).pop(),
+            child: const Text('Close'),
+          ),
+          if (info.updateAvailable)
+            TextButton(
+              onPressed: () {
+                final url = Platform.isAndroid
+                    ? info.androidUrl ?? info.windowsUrl
+                    : info.windowsUrl ?? info.androidUrl;
+                if (url != null) {
+                  launchUrl(Uri.parse(url),
+                      mode: LaunchMode.externalApplication);
+                }
+                Navigator.of(ctx).pop();
+              },
+              child: const Text('Download'),
+            ),
+        ],
+      ),
+    );
   }
 
   Future<void> _refreshNodes() async {
@@ -144,6 +195,12 @@ class _SettingsPageState extends State<SettingsPage> {
               subtitle: const Text(
                   'No real VPN tunnel is running. Debug builds only.'),
             ),
+          ListTile(
+            leading: const Icon(Icons.system_update_alt_rounded, size: 20),
+            title: const Text('Check for updates'),
+            subtitle: const Text('via GitHub Pages'),
+            onTap: _checkForUpdates,
+          ),
         ],
       ),
     );

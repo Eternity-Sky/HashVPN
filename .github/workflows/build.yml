@@ -107,3 +107,80 @@ jobs:
         with:
           name: hashvpn-android
           path: apps/flutter/build/app/outputs/flutter-apk/app-release.apk
+
+  pages:
+    needs: [windows, android]
+    runs-on: ubuntu-latest
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/configure-pages@v5
+      - name: Download build artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+      - name: Assemble site
+        run: |
+          set -e
+          SITE=site/downloads
+          mkdir -p "$SITE"
+
+          # Windows: zip the whole Release tree so it extracts next to the exe.
+          mkdir -p win
+          cp -r artifacts/hashvpn-windows-x64/. win/
+          (cd win && zip -qr "../$SITE/hashvpn-windows-x64.zip" .)
+          rm -rf win
+
+          # Android: single apk.
+          cp artifacts/hashvpn-android/app-release.apk "$SITE/hashvpn-android.apk"
+
+          # version.json consumed by the app's update checker (no backend).
+          VER=$(grep '^version:' apps/flutter/pubspec.yaml | awk '{print $2}' | cut -d+ -f1)
+          CODE=$(grep '^version:' apps/flutter/pubspec.yaml | awk '{print $2}' | cut -d+ -f2)
+          BASE="https://eternity-sky.github.io/HashVPN/downloads"
+          cat > site/version.json <<EOF
+          {
+            "version": "$VER",
+            "version_code": ${CODE:-0},
+            "notes": "GitHub Actions build",
+            "windows_url": "$BASE/hashvpn-windows-x64.zip",
+            "android_url": "$BASE/hashvpn-android.apk"
+          }
+          EOF
+
+          cat > site/index.html <<'EOF'
+          <!doctype html>
+          <html lang="en">
+          <head>
+            <meta charset="utf-8">
+            <meta name="viewport" content="width=device-width, initial-scale=1">
+            <title>HashVPN Downloads</title>
+            <style>
+              body { font-family: system-ui, sans-serif; max-width: 640px; margin: 4rem auto; padding: 0 1rem; color: #222; }
+              h1 { font-size: 1.6rem; }
+              a.btn { display: inline-block; margin: .4rem 0 .4rem 0; padding: .6rem 1.2rem; background: #111; color: #fff; border-radius: 8px; text-decoration: none; }
+              .muted { color: #666; font-size: .9rem; }
+            </style>
+          </head>
+          <body>
+            <h1>HashVPN</h1>
+            <p class="muted">Latest build artifacts. The app checks <code>version.json</code> for updates.</p>
+            <p><a class="btn" href="downloads/hashvpn-windows-x64.zip">Windows x64 (.zip)</a></p>
+            <p><a class="btn" href="downloads/hashvpn-android.apk">Android (.apk)</a></p>
+            <p class="muted">version.json: <a href="version.json">view</a></p>
+          </body>
+          </html>
+          EOF
+          cat site/version.json
+      - name: Upload Pages artifact
+        uses: actions/upload-pages-artifact@v3
+        with:
+          path: site
+      - name: Deploy to GitHub Pages
+        id: deployment
+        uses: actions/deploy-pages@v4
