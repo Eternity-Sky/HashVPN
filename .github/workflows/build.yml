@@ -45,7 +45,9 @@ jobs:
         working-directory: apps/flutter
 
   windows:
-    runs-on: windows-latest
+    # windows-latest now points at the VS2026 image which Flutter's
+    # vswhere probe can't detect; windows-2022 ships VS2022.
+    runs-on: windows-2022
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
