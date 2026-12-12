@@ -191,6 +191,7 @@ jobs:
           files: |
             site/downloads/hashvpn-windows-x64.zip
             site/downloads/hashvpn-android.apk
+            site/version.json
           overwrite_files_on_release: true
           make_latest: true
       - name: Upload Pages artifact

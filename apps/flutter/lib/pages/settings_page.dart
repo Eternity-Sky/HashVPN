@@ -41,10 +41,18 @@ class _SettingsPageState extends State<SettingsPage> {
     }
   }
 
+  bool _checkingUpdate = false;
+
   Future<void> _checkForUpdates() async {
+    if (_checkingUpdate) return;
     final messenger = ScaffoldMessenger.of(context);
+    setState(() => _checkingUpdate = true);
+    messenger.showSnackBar(
+        const SnackBar(content: Text('Checking for updates…')));
     final info = await UpdateService().check();
     if (!mounted) return;
+    setState(() => _checkingUpdate = false);
+    messenger.hideCurrentSnackBar();
 
     if (info.hasError) {
       messenger.showSnackBar(
@@ -156,23 +164,25 @@ class _SettingsPageState extends State<SettingsPage> {
             enabled: !nodes.refreshing,
             onTap: _refreshNodes,
           ),
-          ListTile(
-            leading: nodes.checking
-                ? const SizedBox(
-                    width: 20,
-                    height: 20,
-                    child: CircularProgressIndicator(strokeWidth: 2),
-                  )
-                : const Icon(Icons.network_check_rounded, size: 20),
-            title: const Text('Test all nodes'),
-            subtitle: Text(nodes.checking
-                ? 'checking ${nodes.checkDone}/${nodes.checkTotal}…'
-                : nodes.checkError != null
-                    ? 'last run failed: ${nodes.checkError}'
-                    : 'measure real proxy latency per node'),
-            enabled: !nodes.checking && !nodes.refreshing,
-            onTap: nodes.checking ? null : () => nodes.runNodeCheck(),
-          ),
+          if (Platform.isWindows) ...[
+            ListTile(
+              leading: nodes.checking
+                  ? const SizedBox(
+                      width: 20,
+                      height: 20,
+                      child: CircularProgressIndicator(strokeWidth: 2),
+                    )
+                  : const Icon(Icons.network_check_rounded, size: 20),
+              title: const Text('Test all nodes'),
+              subtitle: Text(nodes.checking
+                  ? 'checking ${nodes.checkDone}/${nodes.checkTotal}…'
+                  : nodes.checkError != null
+                      ? 'last run failed: ${nodes.checkError}'
+                      : 'measure real proxy latency per node'),
+              enabled: !nodes.checking && !nodes.refreshing,
+              onTap: nodes.checking ? null : () => nodes.runNodeCheck(),
+            ),
+          ],
           const Divider(),
           _SectionHeader('About'),
           ListTile(
@@ -196,9 +206,16 @@ class _SettingsPageState extends State<SettingsPage> {
                   'No real VPN tunnel is running. Debug builds only.'),
             ),
           ListTile(
-            leading: const Icon(Icons.system_update_alt_rounded, size: 20),
+            leading: _checkingUpdate
+                ? const SizedBox(
+                    width: 20,
+                    height: 20,
+                    child: CircularProgressIndicator(strokeWidth: 2),
+                  )
+                : const Icon(Icons.system_update_alt_rounded, size: 20),
             title: const Text('Check for updates'),
-            subtitle: const Text('via GitHub Pages'),
+            subtitle: const Text('via GitHub Pages / Releases'),
+            enabled: !_checkingUpdate,
             onTap: _checkForUpdates,
           ),
         ],

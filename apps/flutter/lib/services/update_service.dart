@@ -6,28 +6,48 @@ import 'package:package_info_plus/package_info_plus.dart';
 /// Update check against the static `version.json` published on GitHub
 /// Pages by the build workflow. No backend involved.
 class UpdateService {
-  UpdateService({this.endpoint = _defaultEndpoint});
+  UpdateService({List<String>? endpoints})
+      : endpoints = endpoints ?? _defaultEndpoints;
 
-  static const _defaultEndpoint =
-      'https://eternity-sky.github.io/HashVPN/version.json';
+  /// GitHub Pages is fastest where reachable, but github.io DNS is
+  /// polluted in some regions — fall back to the release asset behind
+  /// gh-proxy, then github.com directly.
+  static const _defaultEndpoints = [
+    'https://eternity-sky.github.io/HashVPN/version.json',
+    'https://gh-proxy.com/https://github.com/Eternity-Sky/HashVPN'
+        '/releases/latest/download/version.json',
+    'https://github.com/Eternity-Sky/HashVPN/releases/latest/download'
+        '/version.json',
+  ];
 
-  final String endpoint;
+  final List<String> endpoints;
 
   Future<UpdateInfo> check() async {
     final pkg = await PackageInfo.fromPlatform();
     final current = pkg.version;
+    Object? lastError;
+    for (final endpoint in endpoints) {
+      try {
+        return await _checkOnce(endpoint, current);
+      } catch (e) {
+        lastError = e;
+      }
+    }
+    return UpdateInfo.error('$lastError', current);
+  }
+
+  Future<UpdateInfo> _checkOnce(String endpoint, String current) async {
+    final client = HttpClient()
+      ..connectionTimeout = const Duration(seconds: 10);
     try {
-      final client = HttpClient()
-        ..connectionTimeout = const Duration(seconds: 10);
       final request = await client.getUrl(Uri.parse(endpoint));
       final response = await request.close().timeout(
             const Duration(seconds: 15),
             onTimeout: () => throw const SocketException('timeout'),
           );
       final body = await utf8.decodeStream(response);
-      client.close();
       if (response.statusCode != 200) {
-        return UpdateInfo.error('HTTP ${response.statusCode}', current);
+        throw HttpException('HTTP ${response.statusCode}', uri: Uri.parse(endpoint));
       }
       final json = jsonDecode(body) as Map<String, dynamic>;
       final latest = json['version']?.toString() ?? '';
@@ -39,8 +59,8 @@ class UpdateService {
         androidUrl: json['android_url']?.toString(),
         notes: json['notes']?.toString(),
       );
-    } catch (e) {
-      return UpdateInfo.error(e.toString(), current);
+    } finally {
+      client.close();
     }
   }
 
