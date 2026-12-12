@@ -129,19 +129,12 @@ class _SettingsPageState extends State<SettingsPage> {
 
     var received = 0;
     int? total;
-    String status = '正在下载…';
 
     await showDialog<void>(
       context: context,
       barrierDismissible: false,
       builder: (ctx) => StatefulBuilder(
         builder: (ctx, setDlg) {
-          void onProgress(int r, int? t) {
-            received = r;
-            total = t;
-            setDlg(() {});
-          }
-
           // Kick off the download once the dialog is on screen.
           WidgetsBinding.instance.addPostFrameCallback((_) async {
             try {
@@ -151,15 +144,34 @@ class _SettingsPageState extends State<SettingsPage> {
               final dest =
                   '${dir.path}${Platform.pathSeparator}hashvpn'
                   '${isApk ? '.apk' : '.zip'}';
+              final svc = UpdateService();
+              // Probe mirrors in parallel, download from the first
+              // that answers — avoids starting on a dead mirror.
+              final candidates = _downloadCandidates(canonical);
+              final probeResults = await Future.wait(
+                  candidates.map((u) => svc.probe(u)));
+              final order = [
+                for (var i = 0; i < candidates.length; i++)
+                  if (probeResults[i]) i,
+                for (var i = 0; i < candidates.length; i++)
+                  if (!probeResults[i]) i,
+              ];
               File? file;
               Object? lastError;
-              for (final url in _downloadCandidates(canonical)) {
+              received = 0;
+              for (final i in order) {
                 try {
-                  file = await UpdateService().download(
-                      url, dest, onProgress);
+                  file = await svc.download(candidates[i], dest,
+                      (r, t) {
+                    received = r;
+                    total = t;
+                    setDlg(() {});
+                  },
+                      startAt: received);
                   break;
                 } catch (e) {
                   lastError = e;
+                  // keep `received` — next mirror resumes via Range
                 }
               }
               if (file == null) throw lastError ?? 'download failed';
@@ -218,7 +230,7 @@ class _SettingsPageState extends State<SettingsPage> {
             actions: [
               TextButton(
                 onPressed: () {},
-                child: Text(status),
+                child: const Text('请稍候'),
               ),
             ],
           );

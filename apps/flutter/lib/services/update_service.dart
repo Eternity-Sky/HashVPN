@@ -64,26 +64,44 @@ class UpdateService {
     }
   }
 
-  /// Downloads [url] to [destPath], reporting progress via [onProgress]
-  /// (received bytes, total bytes or null when unknown).
+  /// Downloads [url] to [destPath]. When [startAt] > 0 a Range request
+  /// resumes at that offset and the file is appended — progress reported
+  /// through [onProgress] is absolute (startAt + bytes read), so retries
+  /// never make the UI progress bar jump backwards.
+  /// Returns the file and total bytes read across all attempts is the
+  /// caller's concern; [onProgress] gets (absoluteReceived, totalSize).
   Future<File> download(
     String url,
     String destPath,
-    void Function(int received, int? total) onProgress,
-  ) async {
+    void Function(int received, int? total) onProgress, {
+    int startAt = 0,
+  }) async {
     final client = HttpClient()
-      ..connectionTimeout = const Duration(seconds: 15);
+      ..connectionTimeout = const Duration(seconds: 15)
+      ..idleTimeout = const Duration(seconds: 20);
     try {
       final request = await client.getUrl(Uri.parse(url));
+      if (startAt > 0) {
+        request.headers.set('Range', 'bytes=$startAt-');
+      }
       final response = await request.close();
-      if (response.statusCode != 200 && response.statusCode != 206) {
+      final ok = startAt > 0
+          ? (response.statusCode == 206 || response.statusCode == 200)
+          : (response.statusCode == 200 || response.statusCode == 206);
+      if (!ok) {
         throw HttpException('HTTP ${response.statusCode}',
             uri: Uri.parse(url));
       }
-      final total =
-          response.contentLength > 0 ? response.contentLength : null;
-      final out = File(destPath).openWrite();
-      var received = 0;
+      // A 200 reply to a Range request means the server ignored Range —
+      // restart from scratch to avoid a corrupt file.
+      final resume = startAt > 0 && response.statusCode == 206;
+      final base = resume ? startAt : 0;
+      final total = response.contentLength > 0
+          ? base + response.contentLength
+          : null;
+      final out = File(destPath).openWrite(
+          mode: resume ? FileMode.append : FileMode.write);
+      var received = base;
       try {
         await for (final chunk in response) {
           out.add(chunk);
@@ -95,6 +113,26 @@ class UpdateService {
         await out.close();
       }
       return File(destPath);
+    } finally {
+      client.close();
+    }
+  }
+
+  /// Quick probe: does [url] respond to a 1-byte Range request?
+  /// Used to pick a working mirror before starting the real download.
+  Future<bool> probe(String url) async {
+    final client = HttpClient()
+      ..connectionTimeout = const Duration(seconds: 8)
+      ..idleTimeout = const Duration(seconds: 8);
+    try {
+      final request = await client.getUrl(Uri.parse(url));
+      request.headers.set('Range', 'bytes=0-0');
+      final response = await request.close()
+          .timeout(const Duration(seconds: 10));
+      await response.drain<void>();
+      return response.statusCode == 200 || response.statusCode == 206;
+    } catch (_) {
+      return false;
     } finally {
       client.close();
     }
