@@ -323,9 +323,7 @@ class HashVpnVpnService :
     ): NetworkInterface {
         val ni = NetworkInterface()
         ni.name = nif.name
-        ni.index = try {
-            android.system.Os.if_nametoindex(nif.name)
-        } catch (e: Throwable) { -1 }
+        ni.index = interfaceIndex(nif.name)
         ni.mtu = nif.mtu
         var flags = 0
         if (nif.isUp) flags = flags or IFF_UP or IFF_RUNNING
@@ -352,6 +350,21 @@ class HashVpnVpnService :
         ni.metered = nc != null &&
             !nc.hasCapability(android.net.NetworkCapabilities.NET_CAPABILITY_NOT_METERED)
         return ni
+    }
+
+    /// Interface index via Os.if_nametoindex, falling back to the
+    /// sysfs ifindex file — some Android compatibility layers (e.g.
+    /// HarmonyOS) lack android.system.Os and would leave every index
+    /// at -1, breaking libbox's interface matching.
+    private fun interfaceIndex(name: String): Int {
+        try {
+            val i = android.system.Os.if_nametoindex(name)
+            if (i > 0) return i
+        } catch (e: Throwable) { /* fall through to sysfs */ }
+        return try {
+            java.io.File("/sys/class/net/$name/ifindex")
+                .readText().trim().toInt()
+        } catch (e: Throwable) { -1 }
     }
 
     private class StringIteratorImpl(private val items: List<String>) :
