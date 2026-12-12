@@ -1,5 +1,6 @@
 package dev.hashvpn.hashvpn
 
+import android.content.Context
 import android.content.Intent
 import android.net.VpnService
 import android.os.Build
@@ -315,7 +316,7 @@ class HashVpnVpnService :
         if (nif.isUp) flags = flags or IFF_UP or IFF_RUNNING
         if (nif.isLoopback) flags = flags or IFF_LOOPBACK
         if (nif.isPointToPoint) flags = flags or IFF_POINTOPOINT
-        if (nif.isMulticast) flags = flags or IFF_MULTICAST
+        if (nif.supportsMulticast()) flags = flags or IFF_MULTICAST
         ni.flags = flags
         ni.type = when {
             nif.isLoopback -> ARPHRD_LOOPBACK
