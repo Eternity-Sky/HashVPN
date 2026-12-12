@@ -127,6 +127,13 @@ class UpdateService {
       } finally {
         await out.close();
       }
+      // A dropped connection can end the stream early — a truncated APK
+      // fails to install with a misleading "no certificates" error.
+      if (total != null && received != total) {
+        throw HttpException(
+            'truncated download: $received/$total bytes',
+            uri: Uri.parse(url));
+      }
       return File(destPath);
     } finally {
       client.close();

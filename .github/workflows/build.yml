@@ -191,14 +191,87 @@ jobs:
             case "$f" in hashvpn-*.apk) ;; *) mv "$f" hashvpn-universal.apk;; esac
           done
           ls -la
+      - name: Verify APK signatures
+        run: |
+          BT=$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -1)
+          for f in apps/flutter/build/app/outputs/flutter-apk/*.apk; do
+            echo "== $f"
+            "$BT/apksigner" verify --print-certs "$f" | head -3
+          done
       - name: Upload APKs
         uses: actions/upload-artifact@v4
         with:
           name: hashvpn-android
           path: apps/flutter/build/app/outputs/flutter-apk/
 
+  ios:
+    # Unsigned IPA on macOS — folded into this workflow so the artifact
+    # lands in the SAME release (v0.1.<run_number>) as the other
+    # platforms and Pages/QQ can link it.
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Stamp build version
+        run: |
+          sed -i '' "s/^version: .*/version: 0.1.${{ github.run_number }}+${{ github.run_number }}/" apps/flutter/pubspec.yaml
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-ios
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: core/rust -> core/rust/target
+
+      - name: Build Rust FFI for iOS
+        run: cargo build --release --target aarch64-apple-ios -p hashvpn-ffi --manifest-path core/rust/Cargo.toml
+
+      - name: Fetch Libbox.xcframework (sing-box 1.14.7, pinned)
+        run: |
+          curl -fSL --retry 3 -o /tmp/Libbox.xcframework.zip \
+            "https://github.com/QUSAD-prod/sing_box/releases/download/libbox-for-1.1.1/Libbox.xcframework.zip"
+          mkdir -p apps/flutter/ios/Frameworks
+          unzip -oq /tmp/Libbox.xcframework.zip -d apps/flutter/ios/Frameworks
+          ls apps/flutter/ios/Frameworks/Libbox.xcframework
+
+      - name: Stage dylib into Runner bundle sources
+        run: |
+          cp core/rust/target/aarch64-apple-ios/release/libhashvpn_ffi.dylib \
+            apps/flutter/ios/Runner/libhashvpn_ffi.dylib
+
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: '3.35.5'
+          channel: stable
+          cache: true
+
+      - name: Flutter pub get
+        working-directory: apps/flutter
+        run: flutter pub get
+
+      - name: Build unsigned IPA
+        working-directory: apps/flutter
+        run: flutter build ios --release --no-codesign
+
+      - name: Package IPA
+        run: |
+          set -e
+          cd apps/flutter/build/ios/iphoneos
+          mkdir -p Payload
+          rm -rf Payload/Runner.app
+          cp -R Runner.app Payload/
+          zip -qry HashVPN-unsigned.ipa Payload
+          ls -lh HashVPN-unsigned.ipa
+
+      - name: Upload IPA artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: hashvpn-ios
+          path: apps/flutter/build/ios/iphoneos/HashVPN-unsigned.ipa
+          retention-days: 30
+
   pages:
-    needs: [windows, android]
+    needs: [windows, android, ios]
     # Only publish releases/pages for real builds, not PR checks.
     if: github.event_name != 'pull_request'
     runs-on: ubuntu-latest
@@ -234,6 +307,9 @@ jobs:
           cp artifacts/hashvpn-android/hashvpn-x86_64.apk "$SITE/hashvpn-android-x86_64.apk"
           cp artifacts/hashvpn-android/hashvpn-universal.apk "$SITE/hashvpn-android.apk"
 
+          # iOS: unsigned IPA — sideload via AltStore/SideStore/TrollStore.
+          cp artifacts/hashvpn-ios/HashVPN-unsigned.ipa "$SITE/hashvpn-ios.ipa"
+
           # version.json consumed by the app's update checker (no backend).
           # Downloads go through GitHub Releases so gh-proxy.com can accelerate them.
           # Version is stamped per-run (0.1.<run_number>) so every build is
@@ -252,6 +328,7 @@ jobs:
           SZ_AV7=$(stat -c%s "$SITE/hashvpn-android-armeabi-v7a.apk")
           SZ_AX64=$(stat -c%s "$SITE/hashvpn-android-x86_64.apk")
           SZ_AUNI=$(stat -c%s "$SITE/hashvpn-android.apk")
+          SZ_IOS=$(stat -c%s "$SITE/hashvpn-ios.ipa")
           echo "APP_VERSION=$VER" >> "$GITHUB_ENV"
           cat > site/version.json <<EOF
           {
@@ -263,11 +340,13 @@ jobs:
             "android_arm64_url": "$REL/hashvpn-android-arm64-v8a.apk",
             "android_armeabi_v7a_url": "$REL/hashvpn-android-armeabi-v7a.apk",
             "android_x86_64_url": "$REL/hashvpn-android-x86_64.apk",
+            "ios_url": "$REL/hashvpn-ios.ipa",
             "windows_size": $SZ_WIN,
             "android_size": $SZ_AUNI,
             "android_arm64_size": $SZ_A64,
             "android_armeabi_v7a_size": $SZ_AV7,
-            "android_x86_64_size": $SZ_AX64
+            "android_x86_64_size": $SZ_AX64,
+            "ios_size": $SZ_IOS
           }
           EOF
 
@@ -350,6 +429,14 @@ jobs:
                 </a>
               </div>
 
+              <div class="group">
+                <h2>iOS — 未签名 IPA</h2>
+                <a class="btn" href="$REL/hashvpn-ios.ipa">
+                  iOS IPA (arm64)<small>$(du -h "$SITE/hashvpn-ios.ipa" | cut -f1)</small>
+                </a>
+                <p class="desc" style="margin-top:.4rem">未签名包，需通过 AltStore / SideStore / TrollStore 等方式签名后安装。</p>
+              </div>
+
               <p class="foot">
                 <a href="version.json">version.json</a> ·
                 <a href="https://github.com/Eternity-Sky/HashVPN/releases">GitHub Releases</a>
@@ -389,6 +476,7 @@ jobs:
             site/downloads/hashvpn-android-arm64-v8a.apk
             site/downloads/hashvpn-android-armeabi-v7a.apk
             site/downloads/hashvpn-android-x86_64.apk
+            site/downloads/hashvpn-ios.ipa
             site/version.json
           overwrite_files_on_release: true
           make_latest: true

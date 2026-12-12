@@ -77,6 +77,7 @@ jobs:
               ("Android ARMv7", f"{base}/hashvpn-android-armeabi-v7a.apk"),
               ("Android x86_64", f"{base}/hashvpn-android-x86_64.apk"),
               ("Android universal", f"{base}/hashvpn-android.apk"),
+              ("iOS (unsigned IPA)", f"{base}/hashvpn-ios.ipa"),
           ]
           body = "\n".join(f"[{n}]({u})" for n, u in links)
           print(json.dumps({
