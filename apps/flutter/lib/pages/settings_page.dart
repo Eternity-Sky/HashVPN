@@ -31,6 +31,11 @@ class _SettingsPageState extends State<SettingsPage> {
     try {
       final abi = await HashVpnCore.abiVersion();
       final ver = await HashVpnCore.coreVersion();
+      // Android runs sing-box in-process via libbox — there is no
+      // sing-box binary to probe.
+      if (Platform.isAndroid) {
+        return '核心 $ver (ABI $abi)\nsing-box libbox 内置内核';
+      }
       final sb = await HashVpnCore.singboxInfo();
       final sbVer = sb['found'] == true
           ? sb['version'].toString().split('\n').first
