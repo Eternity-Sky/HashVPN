@@ -2,13 +2,16 @@
 
 import 'package:device_info_plus/device_info_plus.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:provider/provider.dart';
+import 'package:share_plus/share_plus.dart';
 
 import '../core/hashvpn_core.dart';
 import '../providers/license_controller.dart';
 import '../providers/node_catalog_controller.dart';
 import '../providers/theme_controller.dart';
 import '../providers/vpn_controller.dart';
+import '../services/app_log.dart';
 import '../services/install_service.dart';
 import '../services/update_service.dart';
 
@@ -67,6 +70,20 @@ class _SettingsPageState extends State<SettingsPage> {
     return type == null ? null : 'https://123.s5a.cc.cd/dl/$type';
   }
 
+  /// Expected byte size for [canonical], from version.json — keeps
+  /// the progress bar determinate when the CDN strips Content-Length.
+  static int? _expectedSize(String canonical, UpdateInfo info) {
+    final seg = Uri.tryParse(canonical)?.pathSegments.lastOrNull ?? '';
+    return switch (seg) {
+      'hashvpn-windows-x64.zip' => info.windowsSize,
+      'hashvpn-android.apk' => info.androidSize,
+      'hashvpn-android-arm64-v8a.apk' => info.androidArm64Size,
+      'hashvpn-android-armeabi-v7a.apk' => info.androidArmeabiV7aSize,
+      'hashvpn-android-x86_64.apk' => info.androidX86_64Size,
+      _ => null,
+    };
+  }
+
   List<String> _downloadCandidates(String canonical) {
     final worker = _workerDlFor(canonical);
     return [worker ?? canonical];
@@ -79,6 +96,8 @@ class _SettingsPageState extends State<SettingsPage> {
     messenger.showSnackBar(
         const SnackBar(content: Text('正在检查更新…')));
     final info = await UpdateService().check();
+    AppLog.i('update', 'check -> available=${info.updateAvailable} '
+        'latest=${info.latestVersion} error=${info.error}');
     if (!mounted) return;
     setState(() => _checkingUpdate = false);
     messenger.hideCurrentSnackBar();
@@ -119,6 +138,40 @@ class _SettingsPageState extends State<SettingsPage> {
     );
   }
 
+  /// Bundles the in-app log buffer + the native sing-box engine log
+  /// (Android) into one file and opens the system share sheet.
+  Future<void> _exportLogs() async {
+    final messenger = ScaffoldMessenger.of(context);
+    try {
+      final sb = StringBuffer()
+        ..writeln('# HashVPN diagnostic log')
+        ..writeln('# version: ${AppLog.length} dart lines buffered')
+        ..writeln();
+      if (Platform.isAndroid) {
+        try {
+          final native = await const MethodChannel('hashvpn/vpn')
+              .invokeMethod<String>('readLogs');
+          if (native != null && native.isNotEmpty) {
+            sb.writeln('===== sing-box engine log =====');
+            sb.writeln(native);
+            sb.writeln('===== dart log =====');
+          }
+        } catch (_) {}
+      }
+      sb.writeln(AppLog.dump());
+      final dir = await Directory.systemTemp.createTemp('hashvpn-logs');
+      final f = File('${dir.path}${Platform.pathSeparator}hashvpn-log.txt');
+      await f.writeAsString(sb.toString());
+      await SharePlus.instance.share(ShareParams(
+          files: [XFile(f.path)],
+          subject: 'HashVPN 日志',
+          text: 'HashVPN 诊断日志'));
+    } catch (e) {
+      AppLog.e('export', e);
+      messenger.showSnackBar(SnackBar(content: Text('导出失败：$e')));
+    }
+  }
+
   /// Picks the APK matching the device ABI — per-ABI builds are ~65MB
   /// vs ~200MB universal. Falls back to androidUrl when the server
   /// doesn't provide per-ABI links.
@@ -150,6 +203,7 @@ class _SettingsPageState extends State<SettingsPage> {
           const SnackBar(content: Text('服务器未提供下载地址')));
       return;
     }
+    AppLog.i('update', 'download start: $canonical');
     setState(() => _downloading = true);
 
     var received = 0;
@@ -187,7 +241,8 @@ class _SettingsPageState extends State<SettingsPage> {
                       total = t;
                       setDlg(() {});
                     },
-                        startAt: received);
+                        startAt: received,
+                        expectedTotal: _expectedSize(canonical, info));
                     break outer;
                   } catch (e) {
                     lastError = e;
@@ -196,6 +251,8 @@ class _SettingsPageState extends State<SettingsPage> {
                 }
               }
               if (file == null) throw lastError ?? 'download failed';
+              AppLog.i('update',
+                  'download done: ${file.lengthSync()} bytes');
               if (!ctx.mounted) return;
               Navigator.of(ctx).pop();
               if (Platform.isAndroid) {
@@ -208,6 +265,7 @@ class _SettingsPageState extends State<SettingsPage> {
                     content: Text('新版本已启动，请关闭当前窗口')));
               }
             } catch (e) {
+              AppLog.e('update', e);
               if (ctx.mounted) Navigator.of(ctx).pop();
               messenger.showSnackBar(SnackBar(
                   content: Text('更新失败：$e')));
@@ -405,6 +463,12 @@ class _SettingsPageState extends State<SettingsPage> {
               subtitle: const Text(
                   '未建立真实 VPN 隧道，仅用于调试。'),
             ),
+          ListTile(
+            leading: const Icon(Icons.bug_report_outlined, size: 20),
+            title: const Text('导出日志'),
+            subtitle: const Text('VPN/更新/内核日志，排查问题用'),
+            onTap: _exportLogs,
+          ),
           ListTile(
             leading: _checkingUpdate
                 ? const SizedBox(

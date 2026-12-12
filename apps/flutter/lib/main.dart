@@ -1,3 +1,5 @@
+import 'dart:ui' show PlatformDispatcher;
+
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 
@@ -8,11 +10,23 @@ import 'providers/license_controller.dart';
 import 'providers/node_catalog_controller.dart';
 import 'providers/theme_controller.dart';
 import 'providers/vpn_controller.dart';
+import 'services/app_log.dart';
 import 'services/tray_service.dart';
 import 'theme/app_theme.dart';
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
+  // Capture framework + async errors into the exportable log buffer —
+  // a black-screen crash otherwise leaves zero evidence.
+  FlutterError.onError = (details) {
+    AppLog.e('flutter', details.exceptionAsString(), details.stack);
+    FlutterError.presentError(details);
+  };
+  PlatformDispatcher.instance.onError = (error, stack) {
+    AppLog.e('platform', error, stack);
+    return true;
+  };
+  AppLog.i('app', 'HashVPN starting');
   await ThemeController.instance.load();
   await TrayService.init();
   runApp(const HashVpnApp());

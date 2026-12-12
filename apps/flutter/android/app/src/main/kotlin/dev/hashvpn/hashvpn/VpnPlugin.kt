@@ -179,6 +179,25 @@ class VpnPlugin :
                     }
                 }
             }
+            "readLogs" -> {
+                // Tail of the sing-box engine log written by the VPN
+                // service (filesDir/singbox.log), capped at 256KB.
+                val f = java.io.File(ctx.filesDir, "singbox.log")
+                if (!f.exists()) {
+                    result.success("")
+                } else {
+                    try {
+                        val bytes = f.readBytes()
+                        val tail = if (bytes.size > 256 * 1024) {
+                            bytes.copyOfRange(bytes.size - 256 * 1024,
+                                bytes.size)
+                        } else bytes
+                        result.success(String(tail, Charsets.UTF_8))
+                    } catch (e: Exception) {
+                        result.error("read_logs_failed", e.message, null)
+                    }
+                }
+            }
             else -> result.notImplemented()
         }
     }

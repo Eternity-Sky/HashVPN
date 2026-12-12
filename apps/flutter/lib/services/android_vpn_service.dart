@@ -7,6 +7,7 @@ import '../core/hashvpn_core.dart';
 import '../models/connection_state.dart';
 import '../models/node.dart';
 import '../models/traffic_stats.dart';
+import 'app_log.dart';
 import 'vpn_service.dart';
 
 /// Android backend: Rust core generates a TUN-mode sing-box config,
@@ -33,6 +34,7 @@ class AndroidVpnService implements VpnService {
     switch (type) {
       case 'state':
         final s = raw['state'];
+        AppLog.i('vpn', 'state -> $s');
         if (s == 'connected') {
           _controller.add(const VpnStateEvent(VpnState.connected));
         } else if (s == 'disconnected') {
@@ -41,6 +43,7 @@ class AndroidVpnService implements VpnService {
           _controller.add(const VpnStateEvent(VpnState.error));
         }
       case 'error':
+        AppLog.e('vpn', raw['message']?.toString() ?? 'error');
         _controller.add(VpnErrorEvent(raw['message']?.toString() ?? 'error'));
       case 'stats':
         _controller.add(VpnStatsEvent(
@@ -80,6 +83,7 @@ class AndroidVpnService implements VpnService {
       // 3) Hand off to the Kotlin service.
       await _method.invokeMethod('connect', {'config': configJson});
     } catch (e) {
+      AppLog.e('vpn', e);
       _controller.add(VpnErrorEvent(e.toString()));
       _controller.add(const VpnStateEvent(VpnState.error));
     }

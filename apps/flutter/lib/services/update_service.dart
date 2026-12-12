@@ -59,6 +59,12 @@ class UpdateService {
         androidArm64Url: json['android_arm64_url']?.toString(),
         androidArmeabiV7aUrl: json['android_armeabi_v7a_url']?.toString(),
         androidX86_64Url: json['android_x86_64_url']?.toString(),
+        windowsSize: (json['windows_size'] as num?)?.toInt(),
+        androidSize: (json['android_size'] as num?)?.toInt(),
+        androidArm64Size: (json['android_arm64_size'] as num?)?.toInt(),
+        androidArmeabiV7aSize:
+            (json['android_armeabi_v7a_size'] as num?)?.toInt(),
+        androidX86_64Size: (json['android_x86_64_size'] as num?)?.toInt(),
         notes: json['notes']?.toString(),
       );
     } finally {
@@ -77,6 +83,7 @@ class UpdateService {
     String destPath,
     void Function(int received, int? total) onProgress, {
     int startAt = 0,
+    int? expectedTotal,
   }) async {
     final client = HttpClient()
       ..connectionTimeout = const Duration(seconds: 15)
@@ -100,7 +107,7 @@ class UpdateService {
       final base = resume ? startAt : 0;
       final total = response.contentLength > 0
           ? base + response.contentLength
-          : null;
+          : expectedTotal;
       final out = File(destPath).openWrite(
           mode: resume ? FileMode.append : FileMode.write);
       var received = base;
@@ -166,6 +173,11 @@ class UpdateInfo {
     this.androidArm64Url,
     this.androidArmeabiV7aUrl,
     this.androidX86_64Url,
+    this.windowsSize,
+    this.androidSize,
+    this.androidArm64Size,
+    this.androidArmeabiV7aSize,
+    this.androidX86_64Size,
     this.notes,
     this.error,
   });
@@ -178,6 +190,11 @@ class UpdateInfo {
         androidArm64Url = null,
         androidArmeabiV7aUrl = null,
         androidX86_64Url = null,
+        windowsSize = null,
+        androidSize = null,
+        androidArm64Size = null,
+        androidArmeabiV7aSize = null,
+        androidX86_64Size = null,
         notes = null;
 
   final String currentVersion;
@@ -191,6 +208,15 @@ class UpdateInfo {
   final String? androidArm64Url;
   final String? androidArmeabiV7aUrl;
   final String? androidX86_64Url;
+
+  /// Expected file sizes from version.json — used as the progress
+  /// total when the server response lacks Content-Length (Cloudflare
+  /// strips it on streamed /dl/* responses).
+  final int? windowsSize;
+  final int? androidSize;
+  final int? androidArm64Size;
+  final int? androidArmeabiV7aSize;
+  final int? androidX86_64Size;
   final String? notes;
   final String? error;
 

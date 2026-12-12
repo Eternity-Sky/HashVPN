@@ -245,6 +245,13 @@ jobs:
           # (Cloudflare KV) — no GitHub/gh-proxy in the hot path.
           DL="https://123.s5a.cc.cd"
           REL="https://github.com/Eternity-Sky/HashVPN/releases/download/$TAG"
+          # File sizes let the app show a determinate progress bar even
+          # when Cloudflare strips content-length from streamed /dl/*.
+          SZ_WIN=$(stat -c%s "$SITE/hashvpn-windows-x64.zip")
+          SZ_A64=$(stat -c%s "$SITE/hashvpn-android-arm64-v8a.apk")
+          SZ_AV7=$(stat -c%s "$SITE/hashvpn-android-armeabi-v7a.apk")
+          SZ_AX64=$(stat -c%s "$SITE/hashvpn-android-x86_64.apk")
+          SZ_AUNI=$(stat -c%s "$SITE/hashvpn-android.apk")
           echo "APP_VERSION=$VER" >> "$GITHUB_ENV"
           cat > site/version.json <<EOF
           {
@@ -255,7 +262,12 @@ jobs:
             "android_url": "$REL/hashvpn-android.apk",
             "android_arm64_url": "$REL/hashvpn-android-arm64-v8a.apk",
             "android_armeabi_v7a_url": "$REL/hashvpn-android-armeabi-v7a.apk",
-            "android_x86_64_url": "$REL/hashvpn-android-x86_64.apk"
+            "android_x86_64_url": "$REL/hashvpn-android-x86_64.apk",
+            "windows_size": $SZ_WIN,
+            "android_size": $SZ_AUNI,
+            "android_arm64_size": $SZ_A64,
+            "android_armeabi_v7a_size": $SZ_AV7,
+            "android_x86_64_size": $SZ_AX64
           }
           EOF
 

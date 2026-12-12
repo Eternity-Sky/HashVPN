@@ -60,6 +60,27 @@ class HashVpnVpnService :
             pendingConfig.also { pendingConfig = null }
         }
 
+        // sing-box engine log sink — appended to filesDir/singbox.log
+        // (rotated) so "export logs" can ship it without logcat.
+        @Volatile
+        var logFile: java.io.File? = null
+
+        @Synchronized
+        fun appendLog(line: String) {
+            val f = logFile ?: return
+            try {
+                if (f.length() > 512 * 1024) {
+                    // Keep the tail — a fresh file beats an unbounded one.
+                    val bytes = f.readBytes()
+                    f.writeBytes(bytes.copyOfRange(
+                        bytes.size - 256 * 1024, bytes.size))
+                }
+                f.appendText(line + "\n")
+            } catch (e: Throwable) {
+                Log.w(TAG, "log write failed", e)
+            }
+        }
+
         // Linux IFF_* flags libbox expects.
         private const val IFF_UP = 0x1
         private const val IFF_LOOPBACK = 0x8
@@ -107,6 +128,7 @@ class HashVpnVpnService :
                 }
                 Libbox.touch()
                 setupLibbox()
+                logFile = java.io.File(filesDir, "singbox.log")
                 startCommandServer()
                 commandServer!!.startOrReloadService(config, OverrideOptions())
                 startStatsClient()
@@ -191,7 +213,10 @@ class HashVpnVpnService :
     override fun setSystemProxyEnabled(isEnabled: Boolean) {}
     override fun triggerNativeCrash() {}
     override fun writeDebugMessage(message: String?) {
-        message?.let { Log.i(TAG, "[libbox] $it") }
+        message?.let {
+            Log.i(TAG, "[libbox] $it")
+            appendLog("[libbox] $it")
+        }
     }
 
     // ---------- PlatformInterface ----------
@@ -514,12 +539,14 @@ class HashVpnVpnService :
 
         override fun clearLogs() {}
         override fun writeLogs(messageList: LogIterator?) {
-            // sing-box engine logs → logcat (TAG HashVpnVpn) so a dead
-            // tunnel can be diagnosed with `adb logcat -s HashVpnVpn`.
+            // sing-box engine logs → logcat (TAG HashVpnVpn) + log file
+            // so a dead tunnel can be diagnosed without adb.
             messageList ?: return
             while (messageList.hasNext()) {
                 val e = messageList.next()
-                Log.i(TAG, "[sing-box] ${e.message}")
+                val line = "[sing-box L${e.level}] ${e.message}"
+                Log.i(TAG, line)
+                appendLog(line)
             }
         }
         override fun initializeClashMode(modeList: StringIterator?, currentMode: String?) {}
