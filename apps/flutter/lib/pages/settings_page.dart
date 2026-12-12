@@ -145,7 +145,7 @@ class _SettingsPageState extends State<SettingsPage> {
         ..writeln('# HashVPN diagnostic log')
         ..writeln('# version: ${AppLog.length} dart lines buffered')
         ..writeln();
-      if (Platform.isAndroid) {
+      if (Platform.isAndroid || Platform.isIOS) {
         try {
           final native = await const MethodChannel('hashvpn/vpn')
               .invokeMethod<String>('readLogs');

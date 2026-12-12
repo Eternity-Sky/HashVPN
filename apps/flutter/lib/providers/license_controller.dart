@@ -68,7 +68,7 @@ class LicenseController extends ChangeNotifier {
   /// the same code on the same device returns the existing license
   /// instead of consuming another use.
   Future<String> _loadDeviceId() async {
-    if (Platform.isAndroid) {
+    if (Platform.isAndroid || Platform.isIOS) {
       try {
         final id = await const MethodChannel('hashvpn/vpn')
             .invokeMethod<String>('deviceId');

@@ -55,7 +55,18 @@ class HashVpnCore {
       // Android bundles the cdylib as libhashvpn_ffi.so inside the APK.
       final name = Platform.isAndroid
           ? 'libhashvpn_ffi.so'
-          : 'hashvpn_ffi.$ext';
+          : Platform.isIOS
+              ? 'libhashvpn_ffi.dylib'
+              : 'hashvpn_ffi.$ext';
+      // iOS: dlopen needs an absolute path — the dylib ships inside the
+      // .app bundle next to the executable.
+      if (Platform.isIOS) {
+        final bundleDir = File(Platform.resolvedExecutable).parent.path;
+        final bundled = File('$bundleDir${Platform.pathSeparator}$name');
+        if (bundled.existsSync()) {
+          return DynamicLibrary.open(bundled.path);
+        }
+      }
       // 1) bare name: OS loader search (exe dir on Windows).
       try {
         return DynamicLibrary.open(name);

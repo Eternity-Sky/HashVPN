@@ -4,8 +4,8 @@ import 'package:flutter/foundation.dart';
 
 import 'android_vpn_service.dart';
 import 'ffi_vpn_service.dart';
+import 'ios_vpn_service.dart';
 import 'mock_vpn_service.dart';
-import 'unsupported_vpn_service.dart';
 import 'vpn_service.dart';
 
 /// Selects the VPN backend.
@@ -24,12 +24,13 @@ class VpnServiceFactory {
       return MockVpnService();
     }
     // Android runs sing-box in-process via libbox + VpnService.
-    // iOS has no tunnel backend yet — honest stub.
+    // iOS runs it in a NEPacketTunnelProvider extension; the app side
+    // speaks the same channel protocol via VpnPlugin.swift.
     if (!kIsWeb && Platform.isAndroid) {
       return AndroidVpnService();
     }
     if (!kIsWeb && Platform.isIOS) {
-      return UnsupportedVpnService('iOS');
+      return IosVpnService();
     }
     return FfiVpnService();
   }
