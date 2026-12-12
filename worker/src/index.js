@@ -22,6 +22,7 @@ function json(data, status = 200) {
     headers: {
       'content-type': 'application/json; charset=utf-8',
       'access-control-allow-origin': '*',
+      'cache-control': 'no-store',
     },
   });
 }
@@ -306,7 +307,8 @@ let KEY = localStorage.getItem('hk') || '';
 const $ = id => document.getElementById(id);
 function headers(){ return {'content-type':'application/json','authorization':'Bearer '+KEY}; }
 async function api(path, opt){
-  const r = await fetch(path, opt);
+  const sep = path.includes('?') ? '&' : '?';
+  const r = await fetch(path + sep + '_t=' + Date.now(), opt);
   if(r.status===401){ $('app').style.display='none'; $('login').style.display='flex'; throw new Error('unauthorized'); }
   return r.json();
 }
@@ -364,7 +366,11 @@ async function act(code, action){
 }
 async function del(code){
   if(!confirm('删除兑换码 '+code+'？所有已兑换授权也会失效。')) return;
-  await api('/api/admin/codes/'+code, {method:'DELETE', headers:headers()}); load();
+  try{
+    const r = await api('/api/admin/codes/'+code, {method:'DELETE', headers:headers()});
+    if(!r.ok){ alert('删除失败：'+(r.error||'unknown')); return; }
+  }catch(e){ alert('删除失败：'+e.message); return; }
+  load();
 }
 async function create(){
   const days = $('unlim').checked ? null : ($('days').value===''?null:parseFloat($('days').value));
