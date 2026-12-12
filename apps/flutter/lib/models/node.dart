@@ -1,54 +1,50 @@
-/// Mirrors `hashvpn_core::nodes::NodeConfig` (snake_case JSON).
-/// Only fields the UI needs are typed; full fidelity lives in Rust.
+/// Mirrors `hashvpn_core::nodes::NodeConfig` / `NodeCatalog`
+/// (snake_case JSON). The full raw JSON is retained so it can be
+/// passed back to Rust for config generation without data loss.
 class NodeConfig {
-  const NodeConfig({
-    required this.id,
-    required this.name,
-    required this.protocol,
-    required this.server,
-    required this.serverPort,
-    required this.uuid,
-  });
+  NodeConfig._(this.raw);
 
-  final String id;
-  final String name;
-  final String protocol;
-  final String server;
-  final int serverPort;
-  final String uuid;
+  /// Raw snake_case JSON exactly as produced by hashvpn-core.
+  final Map<String, dynamic> raw;
 
-  factory NodeConfig.fromJson(Map<String, dynamic> j) => NodeConfig(
-        id: j['id'] as String,
-        name: j['name'] as String,
-        protocol: j['protocol'] as String? ?? 'vless',
-        server: j['server'] as String,
-        serverPort: j['server_port'] as int,
-        uuid: j['uuid'] as String,
-      );
+  factory NodeConfig.fromJson(Map<String, dynamic> j) =>
+      NodeConfig._(Map<String, dynamic>.of(j));
 
-  Map<String, dynamic> toJson() => {
-        'id': id,
-        'name': name,
-        'protocol': protocol,
-        'server': server,
-        'server_port': serverPort,
-        'uuid': uuid,
-      };
+  String get id => raw['id'] as String;
+  String get name => raw['name'] as String? ?? id;
+  String get protocol => raw['protocol'] as String? ?? 'vless';
+  String get server => raw['server'] as String? ?? '';
+  int get serverPort => raw['server_port'] as int? ?? 0;
+  String get uuid => raw['uuid'] as String? ?? '';
+
+  /// JSON suitable for `hashvpn_generate_config` (full fidelity).
+  Map<String, dynamic> toJson() => Map<String, dynamic>.of(raw);
 }
 
 /// Mirrors `NodeCatalog` (`configs/nodes.json`).
 class NodeCatalog {
-  const NodeCatalog({required this.version, required this.nodes, this.defaultNodeId});
+  NodeCatalog._(this.raw);
 
-  final int version;
-  final List<NodeConfig> nodes;
-  final String? defaultNodeId;
+  final Map<String, dynamic> raw;
 
-  factory NodeCatalog.fromJson(Map<String, dynamic> j) => NodeCatalog(
-        version: j['version'] as int? ?? 1,
-        defaultNodeId: j['default_node'] as String?,
-        nodes: (j['nodes'] as List? ?? [])
-            .map((e) => NodeConfig.fromJson(e as Map<String, dynamic>))
-            .toList(),
-      );
+  factory NodeCatalog.fromJson(Map<String, dynamic> j) =>
+      NodeCatalog._(Map<String, dynamic>.of(j));
+
+  int get version => raw['version'] as int? ?? 1;
+  String? get defaultNodeId => raw['default_node'] as String?;
+  List<NodeConfig> get nodes => (raw['nodes'] as List? ?? [])
+      .map((e) => NodeConfig.fromJson(e as Map<String, dynamic>))
+      .toList();
+
+  NodeConfig? nodeById(String? id) {
+    if (id == null) return null;
+    for (final n in nodes) {
+      if (n.id == id) return n;
+    }
+    return null;
+  }
+
+  /// Default node per catalog, else first.
+  NodeConfig? get defaultNode =>
+      nodeById(defaultNodeId) ?? (nodes.isEmpty ? null : nodes.first);
 }

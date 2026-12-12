@@ -38,3 +38,26 @@ target_include_directories(${BINARY_NAME} PRIVATE "${CMAKE_SOURCE_DIR}")
 
 # Run the Flutter tool portions of the build. This must not be removed.
 add_dependencies(${BINARY_NAME} flutter_assemble)
+
+# === HashVPN Rust core ===
+# Build the hashvpn-ffi cdylib with cargo and copy hashvpn_ffi.dll next
+# to the executable so DynamicLibrary.open('hashvpn_ffi.dll') resolves.
+# Requires `cargo` on PATH. Debug->dev profile, Profile/Release->release.
+set(HASHVPN_RUST_MANIFEST "${CMAKE_CURRENT_SOURCE_DIR}/../../../../core/rust/Cargo.toml")
+set(HASHVPN_RUST_PROFILE "$<IF:$<CONFIG:Debug>,dev,release>")
+set(HASHVPN_RUST_DLL_DIR "$<IF:$<CONFIG:Debug>,${CMAKE_CURRENT_SOURCE_DIR}/../../../../core/rust/target/debug,${CMAKE_CURRENT_SOURCE_DIR}/../../../../core/rust/target/release>")
+
+add_custom_target(hashvpn_rust_core ALL
+  COMMAND cargo build --manifest-path "${HASHVPN_RUST_MANIFEST}"
+          -p hashvpn-ffi --profile ${HASHVPN_RUST_PROFILE}
+  COMMENT "Building hashvpn-ffi (Rust core)"
+  VERBATIM)
+
+add_dependencies(${BINARY_NAME} hashvpn_rust_core)
+
+add_custom_command(TARGET ${BINARY_NAME} POST_BUILD
+  COMMAND ${CMAKE_COMMAND} -E copy_if_different
+    "${HASHVPN_RUST_DLL_DIR}/hashvpn_ffi.dll"
+    "$<TARGET_FILE_DIR:${BINARY_NAME}>"
+  COMMENT "Copying hashvpn_ffi.dll next to ${BINARY_NAME}.exe"
+  VERBATIM)

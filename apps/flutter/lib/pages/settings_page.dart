@@ -1,18 +1,55 @@
-import 'package:flutter/material.dart';
+﻿import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 
-import '../providers/vpn_controller.dart';
+import '../core/hashvpn_core.dart';
+import '../providers/node_catalog_controller.dart';
 import '../providers/theme_controller.dart';
+import '../providers/vpn_controller.dart';
 
 /// Settings: only options that are actually useful right now.
-class SettingsPage extends StatelessWidget {
+class SettingsPage extends StatefulWidget {
   const SettingsPage({super.key});
+
+  @override
+  State<SettingsPage> createState() => _SettingsPageState();
+}
+
+class _SettingsPageState extends State<SettingsPage> {
+  Future<String>? _coreInfo;
+
+  @override
+  void initState() {
+    super.initState();
+    _coreInfo = _loadCoreInfo();
+  }
+
+  Future<String> _loadCoreInfo() async {
+    try {
+      final abi = await HashVpnCore.abiVersion();
+      final ver = await HashVpnCore.coreVersion();
+      return 'core $ver (ABI $abi)';
+    } catch (e) {
+      return 'core unavailable: ${e is CoreException ? e.code : e}';
+    }
+  }
+
+  Future<void> _refreshNodes() async {
+    final messenger = ScaffoldMessenger.of(context);
+    final result = await context.read<NodeCatalogController>().refreshNodes();
+    if (!mounted) return;
+    messenger.showSnackBar(SnackBar(
+      content: Text(result.ok
+          ? 'Nodes updated: ${result.nodeCount}'
+          : 'Refresh failed: ${result.error}'),
+    ));
+  }
 
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final themeMode = context.watch<ThemeController>().mode;
     final isMock = context.watch<VpnController>().isMock;
+    final nodes = context.watch<NodeCatalogController>();
 
     return Scaffold(
       appBar: AppBar(title: const Text('Settings')),
@@ -40,14 +77,40 @@ class SettingsPage extends StatelessWidget {
             ),
           ),
           const Divider(),
+          _SectionHeader('Nodes'),
+          ListTile(
+            title: const Text('Node source'),
+            subtitle: Text(
+              nodes.catalog == null
+                  ? 'not loaded'
+                  : '${nodes.catalog!.nodes.length} nodes '
+                      '(default: ${nodes.catalog!.defaultNode?.name ?? '-'})',
+              style: theme.textTheme.bodySmall,
+            ),
+          ),
+          ListTile(
+            leading: nodes.refreshing
+                ? const SizedBox(
+                    width: 20,
+                    height: 20,
+                    child: CircularProgressIndicator(strokeWidth: 2),
+                  )
+                : const Icon(Icons.sync_rounded, size: 20),
+            title: const Text('Update nodes'),
+            subtitle: const Text('Refresh from subscription'),
+            enabled: !nodes.refreshing,
+            onTap: _refreshNodes,
+          ),
+          const Divider(),
           _SectionHeader('About'),
           ListTile(
             title: const Text('HashVPN'),
-            subtitle: Text(
-              isMock
-                  ? 'Debug build — mock backend active'
-                  : 'Core: sing-box (via hashvpn-core)',
-              style: theme.textTheme.bodySmall,
+            subtitle: FutureBuilder<String>(
+              future: _coreInfo,
+              builder: (_, snap) => Text(
+                snap.data ?? 'loading...',
+                style: theme.textTheme.bodySmall,
+              ),
             ),
           ),
           if (isMock)

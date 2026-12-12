@@ -1,11 +1,11 @@
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 
-import 'models/node.dart';
 import 'pages/home_page.dart';
+import 'pages/settings_page.dart';
+import 'providers/node_catalog_controller.dart';
 import 'providers/theme_controller.dart';
 import 'providers/vpn_controller.dart';
-import 'services/node_repository.dart';
 import 'theme/app_theme.dart';
 
 Future<void> main() async {
@@ -22,6 +22,8 @@ class HashVpnApp extends StatelessWidget {
     return MultiProvider(
       providers: [
         ChangeNotifierProvider(create: (_) => VpnController()),
+        ChangeNotifierProvider(
+            create: (_) => NodeCatalogController()..load()),
         ChangeNotifierProvider.value(value: ThemeController.instance),
       ],
       child: AnimatedBuilder(
@@ -33,6 +35,9 @@ class HashVpnApp extends StatelessWidget {
           darkTheme: AppTheme.dark(),
           themeMode: ThemeController.instance.mode,
           home: const _Root(),
+          routes: {
+            '/settings': (_) => const SettingsPage(),
+          },
         ),
       ),
     );
@@ -44,21 +49,20 @@ class _Root extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return FutureBuilder<NodeCatalog>(
-      future: NodeRepository.load(),
-      builder: (context, snap) {
-        if (snap.hasError) {
-          return Scaffold(
-            body: Center(child: Text('Failed to load nodes: ${snap.error}')),
-          );
-        }
-        if (!snap.hasData) {
-          return const Scaffold(
-            body: Center(child: CircularProgressIndicator()),
-          );
-        }
-        return HomePage(catalog: snap.data!);
-      },
-    );
+    final nodes = context.watch<NodeCatalogController>();
+    if (nodes.loading) {
+      return const Scaffold(body: Center(child: CircularProgressIndicator()));
+    }
+    if (nodes.error != null) {
+      return Scaffold(
+        body: Center(
+          child: Padding(
+            padding: const EdgeInsets.all(24),
+            child: Text('Failed to load nodes:\n${nodes.error}'),
+          ),
+        ),
+      );
+    }
+    return const HomePage();
   }
 }

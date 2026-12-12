@@ -1,16 +1,33 @@
 //! C ABI for HashVPN core.
 //!
-//! Conventions:
+//! ## ABI version
+//!
+//! [`hashvpn_abi_version`] returns the ABI contract version. Callers
+//! MUST check it before using any other function; a mismatch means the
+//! library and the caller were built against different contracts.
+//!
+//! ## Memory ownership
+//!
 //! - Functions returning `*mut c_char` hand ownership to the caller,
-//!   which MUST release it with [`hashvpn_free_string`].
-//! - Errors are returned as JSON `{"error": "..."}` rather than aborting,
-//!   so Dart/Kotlin/Swift layers get uniform handling.
-//! - No function logs or returns secrets (UUIDs, private keys).
+//!   which MUST release it with [`hashvpn_free_string`] exactly once.
+//! - [`hashvpn_core_version`] returns a borrowed static string — do
+//!   NOT free it.
+//! - All other pointers are invalid after their owning call returns.
+//!
+//! ## Errors
+//!
+//! Failures return JSON `{"error": {"code": "...", "message": "..."}}`
+//! rather than aborting. Codes: `invalid_argument`, `catalog`,
+//! `parse`, `generation`, `internal`. Error messages never contain
+//! secrets (UUIDs, keys, full URIs).
 
 use std::ffi::{CStr, CString};
 use std::os::raw::{c_char, c_int};
 
-use hashvpn_core::{singbox, vless_uri, NodeCatalog, NodeConfig};
+use hashvpn_core::{nodes, singbox, vless_uri, NodeCatalog, NodeConfig};
+
+/// ABI contract version. Bump on any breaking signature/semantics change.
+pub const ABI_VERSION: u32 = 1;
 
 unsafe fn cstr_to_str<'a>(ptr: *const c_char) -> Result<&'a str, String> {
     if ptr.is_null() {
@@ -28,15 +45,34 @@ fn to_cstring(value: &serde_json::Value) -> *mut c_char {
         .into_raw()
 }
 
-fn error_json(msg: &str) -> *mut c_char {
-    to_cstring(&serde_json::json!({ "error": msg }))
+fn error_json(code: &str, msg: &str) -> *mut c_char {
+    to_cstring(&serde_json::json!({
+        "error": { "code": code, "message": msg }
+    }))
+}
+
+fn err_from_core(e: hashvpn_core::CoreError) -> *mut c_char {
+    let code = match &e {
+        hashvpn_core::CoreError::InvalidNode(_) => "invalid_argument",
+        hashvpn_core::CoreError::VlessParse(_) => "parse",
+        hashvpn_core::CoreError::Catalog(_) => "catalog",
+        hashvpn_core::CoreError::ConfigGeneration(_) => "generation",
+        hashvpn_core::CoreError::Serialization(_) => "internal",
+    };
+    error_json(code, &e.to_string())
 }
 
 fn ok_json<T: serde::Serialize>(v: &T) -> *mut c_char {
     match serde_json::to_value(v) {
         Ok(val) => to_cstring(&val),
-        Err(e) => error_json(&e.to_string()),
+        Err(e) => error_json("internal", &e.to_string()),
     }
+}
+
+/// ABI contract version (see module docs). Always available.
+#[no_mangle]
+pub extern "C" fn hashvpn_abi_version() -> u32 {
+    ABI_VERSION
 }
 
 /// Core library version string (borrowed static, do NOT free).
@@ -50,7 +86,22 @@ pub extern "C" fn hashvpn_core_version() -> *const c_char {
 pub extern "C" fn hashvpn_nodes_json() -> *mut c_char {
     match NodeCatalog::embedded() {
         Ok(cat) => ok_json(&cat),
-        Err(e) => error_json(&e.to_string()),
+        Err(e) => err_from_core(e),
+    }
+}
+
+/// Build a node catalog from share-link text (one URI per line, e.g. a
+/// base64-decoded subscription body). Returns catalog JSON or
+/// {"error": ...}. Fails only when zero nodes parse.
+#[no_mangle]
+pub unsafe extern "C" fn hashvpn_catalog_from_uris(text: *const c_char) -> *mut c_char {
+    let result = cstr_to_str(text).and_then(|s| {
+        nodes::catalog_from_uri_lines(s)
+            .map_err(|e| e.to_string())
+    });
+    match result {
+        Ok(cat) => ok_json(&cat),
+        Err(e) => error_json("catalog", &e),
     }
 }
 
@@ -59,7 +110,7 @@ pub extern "C" fn hashvpn_nodes_json() -> *mut c_char {
 pub unsafe extern "C" fn hashvpn_parse_vless(uri: *const c_char) -> *mut c_char {
     match cstr_to_str(uri).and_then(|s| vless_uri::parse_vless_uri(s).map_err(|e| e.to_string())) {
         Ok(node) => ok_json(&node),
-        Err(e) => error_json(&e),
+        Err(e) => error_json("parse", &e),
     }
 }
 
@@ -77,7 +128,7 @@ pub unsafe extern "C" fn hashvpn_generate_config(node_json: *const c_char) -> *m
         Ok(json) => CString::new(json)
             .unwrap_or_else(|_| CString::new("{}").unwrap())
             .into_raw(),
-        Err(e) => error_json(&e),
+        Err(e) => error_json("generation", &e),
     }
 }
 
@@ -106,7 +157,7 @@ pub unsafe extern "C" fn hashvpn_generate_config_ex(
         Ok(json) => CString::new(json)
             .unwrap_or_else(|_| CString::new("{}").unwrap())
             .into_raw(),
-        Err(e) => error_json(&e),
+        Err(e) => error_json("generation", &e),
     }
 }
 
@@ -130,11 +181,87 @@ pub unsafe extern "C" fn hashvpn_config_sanity_check(config_json: *const c_char)
     if ok { 1 } else { 0 }
 }
 
-/// Free a string returned by any `hashvpn_*` function.
-/// Safe to call with null.
+/// Free a string returned by any `hashvpn_*` function that returns
+/// `*mut c_char`. Safe to call with null. Do NOT pass the result of
+/// `hashvpn_core_version` (borrowed static).
 #[no_mangle]
 pub unsafe extern "C" fn hashvpn_free_string(ptr: *mut c_char) {
     if !ptr.is_null() {
         drop(CString::from_raw(ptr));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::ffi::CString;
+
+    unsafe fn call_ret(ptr: *mut c_char) -> String {
+        let s = CStr::from_ptr(ptr).to_str().unwrap().to_string();
+        hashvpn_free_string(ptr);
+        s
+    }
+
+    #[test]
+    fn abi_and_core_version() {
+        assert_eq!(hashvpn_abi_version(), 1);
+        let v = unsafe { CStr::from_ptr(hashvpn_core_version()) };
+        assert!(!v.to_str().unwrap().is_empty());
+    }
+
+    #[test]
+    fn nodes_json_is_valid_catalog() {
+        let raw = unsafe { call_ret(hashvpn_nodes_json()) };
+        let cat: NodeCatalog = serde_json::from_str(&raw).unwrap();
+        assert!(cat.version >= 1);
+        assert!(!cat.nodes.is_empty());
+    }
+
+    #[test]
+    fn parse_vless_roundtrip() {
+        let uri = CString::new(
+            "vless://b831381d-6324-4d53-ad4f-8cda48b30811@example.com:443?security=tls&sni=example.com&type=tcp#N",
+        )
+        .unwrap();
+        let raw = unsafe { call_ret(hashvpn_parse_vless(uri.as_ptr())) };
+        let node: NodeConfig = serde_json::from_str(&raw).unwrap();
+        assert_eq!(node.server, "example.com");
+    }
+
+    #[test]
+    fn parse_vless_error_is_json() {
+        let bad = CString::new("not a uri").unwrap();
+        let raw = unsafe { call_ret(hashvpn_parse_vless(bad.as_ptr())) };
+        let v: serde_json::Value = serde_json::from_str(&raw).unwrap();
+        assert_eq!(v["error"]["code"], "parse");
+    }
+
+    #[test]
+    fn generate_and_check_config() {
+        let node_json = r#"{"id":"t","name":"T","protocol":"vless","server":"example.com","server_port":443,"uuid":"u","encryption":"none"}"#;
+        let node = CString::new(node_json).unwrap();
+        let cfg = unsafe { call_ret(hashvpn_generate_config(node.as_ptr())) };
+        let v: serde_json::Value = serde_json::from_str(&cfg).unwrap();
+        assert!(v.get("inbounds").is_some());
+        let cfg2 = CString::new(cfg.as_str()).unwrap();
+        assert_eq!(unsafe { hashvpn_config_sanity_check(cfg2.as_ptr()) }, 1);
+    }
+
+    #[test]
+    fn catalog_from_uris_ffi() {
+        let text = CString::new(
+            "vless://b831381d-6324-4d53-ad4f-8cda48b30811@a.com:443?security=tls&type=tcp#A",
+        )
+        .unwrap();
+        let raw = unsafe { call_ret(hashvpn_catalog_from_uris(text.as_ptr())) };
+        let cat: NodeCatalog = serde_json::from_str(&raw).unwrap();
+        assert_eq!(cat.nodes.len(), 1);
+    }
+
+    #[test]
+    fn null_args_are_safe() {
+        let raw = unsafe { call_ret(hashvpn_parse_vless(std::ptr::null())) };
+        let v: serde_json::Value = serde_json::from_str(&raw).unwrap();
+        assert!(v.get("error").is_some());
     }
 }

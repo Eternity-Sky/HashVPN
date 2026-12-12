@@ -3,6 +3,7 @@ import 'package:provider/provider.dart';
 
 import '../models/connection_state.dart';
 import '../models/node.dart';
+import '../providers/node_catalog_controller.dart';
 import '../providers/vpn_controller.dart';
 import '../utils/format.dart';
 import '../widgets/connect_button.dart';
@@ -12,9 +13,7 @@ import 'settings_page.dart';
 
 /// Home screen: brand, one big connect button, a few numbers. Nothing else.
 class HomePage extends StatefulWidget {
-  const HomePage({super.key, required this.catalog});
-
-  final NodeCatalog catalog;
+  const HomePage({super.key});
 
   @override
   State<HomePage> createState() => _HomePageState();
@@ -24,17 +23,12 @@ class _HomePageState extends State<HomePage> {
   @override
   void initState() {
     super.initState();
-    // Select the default/first node once nodes are known.
+    // Select the catalog default node once, after first frame.
     WidgetsBinding.instance.addPostFrameCallback((_) {
       final c = context.read<VpnController>();
-      if (c.selectedNode == null) {
-        final nodes = widget.catalog.nodes;
-        final defId = widget.catalog.defaultNodeId;
-        NodeConfig? pick;
-        for (final n in nodes) {
-          if (n.id == defId) pick = n;
-        }
-        pick ??= nodes.isEmpty ? null : nodes.first;
+      final catalog = context.read<NodeCatalogController>().catalog;
+      if (c.selectedNode == null && catalog != null) {
+        final pick = catalog.defaultNode;
         if (pick != null) c.selectNode(pick);
       }
     });
@@ -43,6 +37,8 @@ class _HomePageState extends State<HomePage> {
   @override
   Widget build(BuildContext context) {
     final c = context.watch<VpnController>();
+    final catalog = context.watch<NodeCatalogController>().catalog;
+    final nodes = catalog?.nodes ?? const <NodeConfig>[];
     final theme = Theme.of(context);
     final node = c.selectedNode;
     final connected = c.state == VpnState.connected;
@@ -51,7 +47,6 @@ class _HomePageState extends State<HomePage> {
     final upRate = connected ? formatRate(c.speed.upBps) : '0 B/s';
     final ping = c.latencyMs != null ? '${c.latencyMs} ms' : '--';
     final duration = c.duration != null ? formatDuration(c.duration!) : '--';
-    // Totals persist across sessions per spec; show stored totals.
     final totalDown = formatBytes(c.stats.totalDown);
     final totalUp = formatBytes(c.stats.totalUp);
 
@@ -102,11 +97,11 @@ class _HomePageState extends State<HomePage> {
                 const SizedBox(height: 10),
                 InkWell(
                   borderRadius: BorderRadius.circular(8),
-                  onTap: widget.catalog.nodes.isEmpty
+                  onTap: nodes.isEmpty
                       ? null
                       : () => showNodePicker(
                             context,
-                            nodes: widget.catalog.nodes,
+                            nodes: nodes,
                             selectedId: node?.id,
                             latencyMs: c.latencyMs,
                             onSelect: c.selectNode,
@@ -126,7 +121,7 @@ class _HomePageState extends State<HomePage> {
                             ),
                           ),
                         ),
-                        if (widget.catalog.nodes.isNotEmpty)
+                        if (nodes.isNotEmpty)
                           Icon(Icons.expand_more_rounded,
                               size: 18,
                               color: theme.colorScheme.onSurfaceVariant),

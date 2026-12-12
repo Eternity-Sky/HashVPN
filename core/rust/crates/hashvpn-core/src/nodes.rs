@@ -223,6 +223,69 @@ impl NodeCatalog {
     }
 }
 
+/// Build a [`NodeCatalog`] from raw share-link text (one URI per line,
+/// e.g. base64-decoded subscription body). Empty lines and `#` comments
+/// are skipped. Node ids are derived from authority and deduplicated;
+/// the first node becomes `default_node`.
+///
+/// Returns an error only when ZERO nodes parse or the input is empty —
+/// callers use this to decide whether a subscription refresh may
+/// replace the existing catalog (all-or-nothing at the catalog level;
+/// individual bad lines are skipped, not fatal).
+pub fn catalog_from_uri_lines(text: &str) -> Result<NodeCatalog> {
+    let mut nodes = Vec::new();
+    let mut used_ids = std::collections::HashSet::new();
+
+    for line in text.lines() {
+        let line = line.trim().trim_start_matches('\u{feff}');
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        if let Ok(mut node) = crate::vless_uri::parse_vless_uri(line) {
+            let base = format!("{}-{}", slug(&node.server), node.server_port);
+            let mut id = base.clone();
+            let mut n = 2;
+            while !used_ids.insert(id.clone()) {
+                id = format!("{}-{}", base, n);
+                n += 1;
+            }
+            node.id = id;
+            if node.name.is_empty() {
+                node.name = format!("{}:{}", node.server, node.server_port);
+            }
+            nodes.push(node);
+        }
+    }
+
+    if nodes.is_empty() {
+        return Err(CoreError::Catalog(
+            "no parseable nodes in subscription".into(),
+        ));
+    }
+    let default_node = nodes.first().map(|n| n.id.clone());
+    let catalog = NodeCatalog {
+        version: 1,
+        nodes,
+        default_node,
+    };
+    catalog.validate()?;
+    Ok(catalog)
+}
+
+fn slug(s: &str) -> String {
+    s.chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '-' || c == '.' {
+                c.to_ascii_lowercase()
+            } else {
+                '-'
+            }
+        })
+        .collect::<String>()
+        .trim_matches('-')
+        .to_string()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -234,6 +297,23 @@ mod tests {
         for n in &cat.nodes {
             n.validate().unwrap();
         }
+    }
+
+    #[test]
+    fn catalog_from_uris_builds_deduped_catalog() {
+        let text = "not a uri\n\
+                    vless://b831381d-6324-4d53-ad4f-8cda48b30811@a.com:443?security=tls&type=tcp#A\n\
+                    vless://b831381d-6324-4d53-ad4f-8cda48b30811@a.com:443?security=tls&type=tcp#B\n";
+        let cat = catalog_from_uri_lines(text).unwrap();
+        assert_eq!(cat.nodes.len(), 2);
+        assert_ne!(cat.nodes[0].id, cat.nodes[1].id);
+        assert_eq!(cat.default_node.as_deref(), Some(cat.nodes[0].id.as_str()));
+    }
+
+    #[test]
+    fn catalog_from_uris_rejects_empty() {
+        assert!(catalog_from_uri_lines("").is_err());
+        assert!(catalog_from_uri_lines("garbage\nmore garbage").is_err());
     }
 
     #[test]
