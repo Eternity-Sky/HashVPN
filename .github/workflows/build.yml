@@ -151,7 +151,8 @@ jobs:
           channel: stable
           cache: true
       - name: Stamp build version
-        run: sed -i "s/^version: .*/version: 0.1.${{ github.run_number }}+${{ github.run_number }}/" apps/flutter/pubspec.yaml
+        run: |
+          sed -i "s/^version: .*/version: 0.1.${{ github.run_number }}+${{ github.run_number }}/" apps/flutter/pubspec.yaml
       - run: flutter pub get
         working-directory: apps/flutter
       - name: Build APK (release)
