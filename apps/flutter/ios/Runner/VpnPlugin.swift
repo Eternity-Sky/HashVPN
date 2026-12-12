@@ -140,11 +140,11 @@ final class VpnPlugin: NSObject {
             try? data.suffix(256 * 1024).write(to: url)
         }
         if let handle = try? FileHandle(forWritingTo: url) {
-            defer { try? handle.close() }
-            _ = try? handle.seekToEnd()
+            handle.seekToEndOfFile()
             if let data = (line + "\n").data(using: .utf8) {
-                try? handle.write(contentsOf: data)
+                handle.write(data)
             }
+            handle.closeFile()
         }
     }
 
@@ -237,13 +237,12 @@ final class VpnPlugin: NSObject {
                 result(true)
                 return
             }
-            if manager.providerBundleIdentifier == nil {
+            if manager.localizedDescription == nil {
                 manager.localizedDescription = "HashVPN"
-                manager.providerBundleIdentifier =
-                    Bundle.main.bundleIdentifier! + ".PacketTunnel"
             }
             let proto = NETunnelProviderProtocol()
-            proto.providerBundleIdentifier = manager.providerBundleIdentifier
+            proto.providerBundleIdentifier =
+                Bundle.main.bundleIdentifier! + ".PacketTunnel"
             proto.serverAddress = "127.0.0.1"
             proto.providerConfiguration = ["configContent": config]
             manager.protocolConfiguration = proto
