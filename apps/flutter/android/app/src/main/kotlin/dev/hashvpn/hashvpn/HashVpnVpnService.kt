@@ -329,15 +329,17 @@ class HashVpnVpnService :
             }
             // IPv6 link-local addrs carry a "%scope" suffix that
             // netip.MustParsePrefix rejects — drop them.
+            val addrs = nif?.interfaceAddresses?.map {
+                "${it.address.hostAddress}/${it.networkPrefixLength}"
+            } ?: if (Build.VERSION.SDK_INT >= 29) {
+                lp.linkAddresses.map {
+                    "${it.address.hostAddress}/${it.prefixLength}"
+                }
+            } else {
+                emptyList()
+            }
             ni.addresses = StringIteratorImpl(
-                (nif?.interfaceAddresses?.map {
-                    "${it.address.hostAddress}/${it.networkPrefixLength}"
-                } ?: (if (Build.VERSION.SDK_INT >= 29) {
-                    lp.linkAddresses.map {
-                        "${it.address.hostAddress}/${it.prefixLength}"
-                    }
-                } else emptyList())
-                    .filterNot { it.contains('%') })
+                addrs.filterNot { it.contains('%') })
             ni.gateway = StringIteratorImpl(
                 lp.routes
                     .filter { it.destination.prefixLength == 0 }
