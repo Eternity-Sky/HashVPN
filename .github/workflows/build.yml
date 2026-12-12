@@ -2,7 +2,7 @@ name: build
 
 on:
   push:
-    branches: [master, main]
+    branches: [main]
   pull_request:
   workflow_dispatch:
 
@@ -15,6 +15,16 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: core/rust -> core/rust/target
+      - name: Fetch sing-box (linux, pinned version)
+        run: |
+          VER=$(tr -d 'v \n' < versions/sing-box.txt)
+          curl -fsSL -o /tmp/sing-box.tar.gz \
+            "https://github.com/SagerNet/sing-box/releases/download/v${VER}/sing-box-${VER}-linux-amd64.tar.gz"
+          mkdir -p vendor/sing-box
+          tar -xzf /tmp/sing-box.tar.gz -C /tmp
+          cp "/tmp/sing-box-${VER}-linux-amd64/sing-box" vendor/sing-box/sing-box
+          chmod +x vendor/sing-box/sing-box
+          ./vendor/sing-box/sing-box version
       - name: cargo test
         run: cargo test --manifest-path core/rust/Cargo.toml
 
@@ -44,16 +54,21 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: core/rust -> core/rust/target
-      - uses: subosito/flutter-action@v2
-        with:
-          flutter-version: '3.35.5'
-          channel: stable
-          cache: true
+      - name: Install Flutter
+        shell: pwsh
+        run: |
+          $zip = "$env:RUNNER_TEMP\flutter.zip"
+          Invoke-WebRequest -Uri "https://storage.googleapis.com/flutter_infra_release/releases/stable/windows/flutter_windows_3.35.5-stable.zip" -OutFile $zip
+          Expand-Archive $zip -DestinationPath "$env:RUNNER_TEMP\flutter" -Force
+          "$env:RUNNER_TEMP\flutter\flutter\bin" | Out-File -FilePath $env:GITHUB_PATH -Append -Encoding utf8
+          $env:PATH = "$env:RUNNER_TEMP\flutter\flutter\bin;$env:PATH"
+          flutter --version
       - name: Fetch pinned sing-box
         shell: pwsh
         run: ./tool/fetch_singbox.ps1 -Mirror ""
       - name: Build Windows release
         working-directory: apps/flutter
+        shell: pwsh
         run: flutter build windows --release
       - name: Bundle sing-box next to exe
         shell: pwsh
@@ -71,6 +86,10 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
       - uses: subosito/flutter-action@v2
         with:
           flutter-version: '3.35.5'
