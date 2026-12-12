@@ -8,16 +8,15 @@ use crate::nodes::{NodeConfig, TransportConfig};
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ProxyMode {
-    /// Full-tunnel TUN (Phase 4.4+). Requires privileges.
-    Tun,
-    /// Local mixed (HTTP+SOCKS) inbound on 127.0.0.1 — dev/verification
-    /// mode, never exposed to the LAN.
+    /// Local mixed (HTTP+SOCKS) inbound on 127.0.0.1 — the only engine
+    /// mode. OS-level capture is handled by the platform layer
+    /// (WinINET system proxy on Windows, VpnService on Android).
     Mixed,
 }
 
 impl Default for ProxyMode {
     fn default() -> Self {
-        Self::Tun
+        Self::Mixed
     }
 }
 
@@ -27,15 +26,8 @@ impl Default for ProxyMode {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct ConfigOverrides {
-    /// "tun" or "mixed". Mixed is for local-proxy development mode.
+    /// Engine mode (currently always mixed local proxy).
     pub mode: ProxyMode,
-    /// TUN interface name ("" = sing-box default).
-    pub tun_interface_name: String,
-    /// TUN interface MTU. Must fit the underlying transport path —
-    /// WS+TLS+VLESS overhead means 9000 causes fragmentation that
-    /// breaks large TLS ClientHellos (e.g. google.com).
-    #[serde(default = "default_tun_mtu")]
-    pub tun_mtu: u32,
     /// Mixed inbound port (must already be allocated by caller).
     pub mixed_listen_port: u16,
     /// Remote DNS server URLs, e.g. "https://1.1.1.1/dns-query".
@@ -52,10 +44,10 @@ pub struct ConfigOverrides {
 impl Default for ConfigOverrides {
     fn default() -> Self {
         Self {
-            mode: ProxyMode::Tun,
-            tun_interface_name: "hashvpn0".into(),
-            tun_mtu: default_tun_mtu(),
-            mixed_listen_port: 0,
+            mode: ProxyMode::Mixed,
+            // Dev/diagnostic default; the engine always allocates a
+            // free port explicitly via ConfigOverrides.
+            mixed_listen_port: 2080,
             // Domain-based DoH: IP-literal DoH (e://1.1.1.1) fails the
             // TLS handshake inside sing-box's DNS client; a real
             // hostname gives a valid SNI/cert chain.
@@ -147,43 +139,14 @@ pub fn generate_config_with(node: &NodeConfig, ov: &ConfigOverrides) -> Result<V
     Ok(config)
 }
 
-fn inbounds_section(node: &NodeConfig, ov: &ConfigOverrides) -> Result<Vec<Value>> {
-    match ov.mode {
-        ProxyMode::Tun => Ok(vec![tun_inbound(ov)]),
-        ProxyMode::Mixed => {
-            let _ = node;
-            Ok(vec![json!({
-                "type": "mixed",
-                "tag": "mixed-in",
-                "listen": "127.0.0.1",
-                "listen_port": ov.mixed_listen_port,
-            })])
-        }
-    }
-}
-
-fn default_tun_mtu() -> u32 {
-    1500
-}
-
-fn tun_inbound(ov: &ConfigOverrides) -> Value {
-    let mut tun = json!({
-        "type": "tun",
-        "tag": "tun-in",
-        "interface_name": ov.tun_interface_name,
-        "address": ["172.19.0.1/30", "fdfe:dcba:9876::1/126"],
-        "mtu": ov.tun_mtu,
-        "auto_route": true,
-        "strict_route": true,
-    });
-    if let Some(obj) = tun.as_object_mut() {
-        if ov.tun_interface_name.is_empty() {
-            obj.remove("interface_name");
-        }
-        // "stack" is deprecated as of sing-box 1.15; omit it so the
-        // config keeps working across the pin upgrade.
-    }
-    tun
+fn inbounds_section(_node: &NodeConfig, ov: &ConfigOverrides) -> Result<Vec<Value>> {
+    let _ = ov.mode;
+    Ok(vec![json!({
+        "type": "mixed",
+        "tag": "mixed-in",
+        "listen": "127.0.0.1",
+        "listen_port": ov.mixed_listen_port,
+    })])
 }
 
 /// sing-box 1.12+ DNS server format. `local` entries map to the
@@ -551,7 +514,7 @@ mod tests {
         assert_eq!(proxy["tls"]["reality"]["public_key"], "publickey==");
         assert_eq!(proxy["tls"]["utls"]["fingerprint"], "chrome");
         assert_eq!(proxy["flow"], "xtls-rprx-vision");
-        assert_eq!(cfg["inbounds"][0]["type"], "tun");
+        assert_eq!(cfg["inbounds"][0]["type"], "mixed");
         assert_eq!(cfg["route"]["final"], "proxy");
         assert_eq!(cfg["route"]["default_domain_resolver"], "local");
     }

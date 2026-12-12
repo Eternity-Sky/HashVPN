@@ -201,57 +201,23 @@ impl SingBoxManager {
         // Wait for readiness, then verify a REAL request through the
         // tunnel — process liveness alone is NOT success.
         let verify = (|| -> Result<()> {
-            match mode {
-                ProxyMode::Mixed => {
-                    wait_port(&proxy_addr, PORT_WAIT)?;
-                    // Real proxied HTTP request. cp.cloudflare.com
-                    // returns 200/204 (some exits 400 — still proves
-                    // the tunnel works, so only >=500 is fatal).
-                    let (code, _ms) = http::http_get_via_proxy(
-                        &proxy_addr,
-                        "http://cp.cloudflare.com/",
-                        Duration::from_secs(20),
-                    )
-                    .map_err(|e| {
-                        CoreError::Engine(format!("proxy verify: {}", e))
-                    })?;
-                    if code == 0 || code >= 500 {
-                        return Err(CoreError::Engine(format!(
-                            "proxy verify bad status {}",
-                            code
-                        )));
-                    }
-                }
-                ProxyMode::Tun => {
-                    // TUN has no local proxy port — verify by making a
-                    // real request that MUST traverse the tunnel
-                    // (default route was captured). Retry while the
-                    // interface/routes/DNS settle.
-                    let deadline = Instant::now() + Duration::from_secs(25);
-                    loop {
-                        match http::http_get(
-                            "http://cp.cloudflare.com/",
-                            None,
-                            Duration::from_secs(8),
-                        ) {
-                            Ok(_) => break,
-                            Err(e) => {
-                                // An HTTP 4xx still proves the tunnel
-                                // delivered a response end-to-end.
-                                if e.starts_with("HTTP 4") {
-                                    break;
-                                }
-                                if Instant::now() >= deadline {
-                                    return Err(CoreError::Engine(format!(
-                                        "tun verify: {}",
-                                        e
-                                    )));
-                                }
-                                std::thread::sleep(Duration::from_millis(700));
-                            }
-                        }
-                    }
-                }
+            wait_port(&proxy_addr, PORT_WAIT)?;
+            // Real proxied HTTP request. cp.cloudflare.com
+            // returns 200/204 (some exits 400 — still proves
+            // the tunnel works, so only >=500 is fatal).
+            let (code, _ms) = http::http_get_via_proxy(
+                &proxy_addr,
+                "http://cp.cloudflare.com/",
+                Duration::from_secs(20),
+            )
+            .map_err(|e| {
+                CoreError::Engine(format!("proxy verify: {}", e))
+            })?;
+            if code == 0 || code >= 500 {
+                return Err(CoreError::Engine(format!(
+                    "proxy verify bad status {}",
+                    code
+                )));
             }
             Ok(())
         })();
@@ -597,37 +563,19 @@ impl SingBoxManager {
     }
 
     /// Measure latency: TCP RTT to the node server, and (when running)
-    /// real proxy latency — CONNECT through mixed inbound, or a real
-    /// HTTP request through the TUN tunnel.
+    /// real proxy latency via CONNECT through the mixed inbound.
     pub fn latency(&self, node: &NodeConfig) -> Result<Value> {
         let tcp_rtt = tcp_rtt(node.server.as_str(), node.server_port, Duration::from_secs(4));
         let (mode, proxy_addr) = {
             let g = self.inner.lock().unwrap();
             (g.mode, g.proxy_addr.clone())
         };
-        let proxy_ms = match mode {
-            ProxyMode::Mixed => proxy_addr.and_then(|pa| {
-                http::proxy_connect_ok(&pa, "www.gstatic.com", 443, Duration::from_secs(10))
-                    .ok()
-                    .map(|ms| ms as u64)
-            }),
-            ProxyMode::Tun => {
-                // Real request through the tunnel; any HTTP response
-                // (even 4xx from the exit) proves the path works.
-                let t0 = Instant::now();
-                match http::http_get(
-                    "http://cp.cloudflare.com/",
-                    None,
-                    Duration::from_secs(10),
-                ) {
-                    Ok(_) => Some(t0.elapsed().as_millis() as u64),
-                    Err(e) if e.starts_with("HTTP 4") => {
-                        Some(t0.elapsed().as_millis() as u64)
-                    }
-                    _ => None,
-                }
-            }
-        };
+        let _ = mode;
+        let proxy_ms = proxy_addr.and_then(|pa| {
+            http::proxy_connect_ok(&pa, "www.gstatic.com", 443, Duration::from_secs(10))
+                .ok()
+                .map(|ms| ms as u64)
+        });
         Ok(json!({
             "tcp_rtt_ms": tcp_rtt,
             "proxy_rtt_ms": proxy_ms,

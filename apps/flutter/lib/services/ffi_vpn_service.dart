@@ -20,7 +20,6 @@ class FfiVpnService implements VpnService {
   /// "system" = mixed local proxy + Windows system proxy (product
   /// default, no admin). "system_rule" variant is selected per-connect
   /// via [connect]'s ruleMode. "mixed" = local proxy only (dev).
-  /// "tun" = full tunnel (needs privileges, kept for future use).
   final String mode;
 
   final _events = StreamController<VpnEvent>.broadcast();
@@ -67,14 +66,9 @@ class FfiVpnService implements VpnService {
     _statsTimer?.cancel();
     _statsTimer = null;
     // Engine mode: "system"/"system_rule" drive the WinINET proxy;
-    // "mixed"/"tun" pass through unchanged for dev/future use.
+    // "mixed" passes through unchanged for dev use.
     final effMode =
         mode == 'system' ? (ruleMode ? 'system_rule' : 'system') : mode;
-    // TUN needs elevation: surface the permission phase before the
-    // UAC prompt appears inside the native call.
-    if (effMode == 'tun' && !await HashVpnCore.isElevated()) {
-      _events.add(const VpnStateEvent(VpnState.requestingPermission));
-    }
     _events.add(const VpnStateEvent(VpnState.connecting));
     try {
       final res = await HashVpnCore.connect(
