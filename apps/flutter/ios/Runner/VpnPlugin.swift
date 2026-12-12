@@ -233,7 +233,7 @@ final class VpnPlugin: NSObject {
                let session = manager.connection as? NETunnelProviderSession {
                 let payload = try? JSONSerialization.data(
                     withJSONObject: ["configContent": config])
-                session.sendProviderMessage(payload ?? Data()) { _ in }
+                try? session.sendProviderMessage(payload ?? Data()) { _ in }
                 result(true)
                 return
             }
