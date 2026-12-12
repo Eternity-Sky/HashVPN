@@ -42,8 +42,18 @@ fn generated_config_passes_real_singbox_check() {
     assert!(ok, "sing-box check failed: {}", out);
 }
 
+/// These tests require reaching a REAL proxy node — unreachable from
+/// most CI runners. Skip when CI env var is set (GitHub sets CI=true).
+fn network_available() -> bool {
+    std::env::var_os("CI").is_none()
+}
+
 #[test]
 fn manager_full_lifecycle() {
+    if !network_available() {
+        eprintln!("skipping: requires real node connectivity (CI)");
+        return;
+    }
     eprintln!("[t] new manager");
     let mgr = SingBoxManager::new().expect("manager");
     let node = first_node();
@@ -91,6 +101,10 @@ fn manager_full_lifecycle() {
 
 #[test]
 fn double_start_is_rejected() {
+    if !network_available() {
+        eprintln!("skipping: requires real node connectivity (CI)");
+        return;
+    }
     let mgr = SingBoxManager::new().expect("manager");
     let node = first_node();
     mgr.start(&node, ProxyMode::Mixed).expect("first start");
