@@ -129,6 +129,25 @@ class PbxProject {
     _reparse();
   }
 
+  /// Sets [key] = [rawValue] verbatim (no quoting) in the build settings of
+  /// configuration [id]. For list values like `("$(inherited)", "-lfoo")`.
+  void setBuildSettingRaw(String id, String key, String rawValue) {
+    final (start, end) = _objectRange(id);
+    final body = text.substring(start, end);
+    final existing = RegExp(
+      '\\n\\t\\t\\t\\t${RegExp.escape(key)} = [^\\n]*;',
+    ).firstMatch(body);
+    final line = '$eol\t\t\t\t$key = $rawValue;';
+    if (existing != null) {
+      text = text.replaceRange(start + existing.start, start + existing.end, line);
+    } else {
+      final open = body.indexOf('buildSettings = {');
+      final insertAt = open + 'buildSettings = {'.length;
+      text = text.replaceRange(start + insertAt, start + insertAt, line);
+    }
+    _reparse();
+  }
+
   /// Sets [key] = [value] in the build settings of configuration [id].
   void setBuildSetting(String id, String key, String value) {
     final (start, end) = _objectRange(id);

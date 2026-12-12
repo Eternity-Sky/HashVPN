@@ -121,6 +121,40 @@ void main() {
     key: 'libhashvpn_ffi.dylib',
   );
 
+  // --- VpnPlugin.swift → Runner Sources ------------------------------------
+  final vpnPluginId = _ensureFileRef(
+    pbx,
+    path: 'VpnPlugin.swift',
+    name: 'VpnPlugin.swift',
+    type: 'sourcecode.swift',
+    groupPath: 'Runner',
+  );
+  _ensureBuildFile(
+    pbx,
+    objectId: runnerId,
+    phaseIsa: 'PBXSourcesBuildPhase',
+    fileRefId: vpnPluginId,
+    comment: 'VpnPlugin.swift in Sources',
+    key: 'VpnPlugin.swift',
+  );
+
+  // --- libresolv for libbox's res_* symbols --------------------------------
+  // Both Runner (CommandClient) and PacketTunnel link Libbox.xcframework,
+  // whose Go code calls res_ninit/res_nclose/res_nsearch.
+  final extConfigListId =
+      pbx.objects[targetId]!['buildConfigurationList']! as String;
+  final allConfigIds = [
+    ...runnerConfigIds.values,
+    ...pbx.configurationIds(extConfigListId).values,
+  ];
+  for (final configId in allConfigIds) {
+    pbx.setBuildSettingRaw(
+      configId,
+      'OTHER_LDFLAGS',
+      '("\$(inherited)", "-lresolv")',
+    );
+  }
+
   pbxFile.writeAsStringSync(pbx.text);
   stdout.writeln('updated ${pbxFile.path}');
 }

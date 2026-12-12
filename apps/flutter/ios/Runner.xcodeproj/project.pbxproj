@@ -21,6 +21,7 @@
 		A3AAA460E46684C57F726852 /* Libbox.xcframework in Frameworks */ = {isa = PBXBuildFile; fileRef = 282E95D691833D8A615F9C2B /* Libbox.xcframework */; };
 		A94C9FE5CCB1645A76B8D1C8 /* Libbox.xcframework in Embed Frameworks */ = {isa = PBXBuildFile; fileRef = 282E95D691833D8A615F9C2B /* Libbox.xcframework */; settings = {ATTRIBUTES = (CodeSignOnCopy, RemoveHeadersOnCopy, ); }; };
 		1A08421523E17DE96A86DCA9 /* libhashvpn_ffi.dylib in Resources */ = {isa = PBXBuildFile; fileRef = A73C2D77453F6B7D3AECBF1E /* libhashvpn_ffi.dylib */; };
+		0EE81059FC43CB69077110E7 /* VpnPlugin.swift in Sources */ = {isa = PBXBuildFile; fileRef = D115C8F23B2C1A1B3ED8E37B /* VpnPlugin.swift */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXContainerItemProxy section */
@@ -89,6 +90,7 @@
 		C753C3B05B9EF08854FBA868 /* Runner.entitlements */ = {isa = PBXFileReference; lastKnownFileType = text.plist.entitlements; path = Runner.entitlements; sourceTree = "<group>"; };
 		282E95D691833D8A615F9C2B /* Libbox.xcframework */ = {isa = PBXFileReference; lastKnownFileType = "wrapper.xcframework"; name = Libbox.xcframework; path = Frameworks/Libbox.xcframework; sourceTree = "<group>"; };
 		A73C2D77453F6B7D3AECBF1E /* libhashvpn_ffi.dylib */ = {isa = PBXFileReference; lastKnownFileType = "compiled.mach-o.dylib"; name = libhashvpn_ffi.dylib; path = libhashvpn_ffi.dylib; sourceTree = "<group>"; };
+		D115C8F23B2C1A1B3ED8E37B /* VpnPlugin.swift */ = {isa = PBXFileReference; lastKnownFileType = "sourcecode.swift"; name = VpnPlugin.swift; path = VpnPlugin.swift; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -165,6 +167,7 @@
 				74858FAD1ED2DC5600515810 /* Runner-Bridging-Header.h */,
 				C753C3B05B9EF08854FBA868 /* Runner.entitlements */,
 				A73C2D77453F6B7D3AECBF1E /* libhashvpn_ffi.dylib */,
+				D115C8F23B2C1A1B3ED8E37B /* VpnPlugin.swift */,
 			);
 			path = Runner;
 			sourceTree = "<group>";
@@ -357,6 +360,7 @@
 			files = (
 				74858FAF1ED2DC5600515810 /* AppDelegate.swift in Sources */,
 				1498D2341E8E89220040F4C2 /* GeneratedPluginRegistrant.m in Sources */,
+				0EE81059FC43CB69077110E7 /* VpnPlugin.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -460,6 +464,7 @@
 			isa = XCBuildConfiguration;
 			baseConfigurationReference = 7AFA3C8E1D35360C0083082E /* Release.xcconfig */;
 			buildSettings = {
+				OTHER_LDFLAGS = ("$(inherited)", "-lresolv");
 				CODE_SIGN_ENTITLEMENTS = Runner/Runner.entitlements;
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				CLANG_ENABLE_MODULES = YES;
@@ -640,6 +645,7 @@
 			isa = XCBuildConfiguration;
 			baseConfigurationReference = 9740EEB21CF90195004384FC /* Debug.xcconfig */;
 			buildSettings = {
+				OTHER_LDFLAGS = ("$(inherited)", "-lresolv");
 				CODE_SIGN_ENTITLEMENTS = Runner/Runner.entitlements;
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				CLANG_ENABLE_MODULES = YES;
@@ -663,6 +669,7 @@
 			isa = XCBuildConfiguration;
 			baseConfigurationReference = 7AFA3C8E1D35360C0083082E /* Release.xcconfig */;
 			buildSettings = {
+				OTHER_LDFLAGS = ("$(inherited)", "-lresolv");
 				CODE_SIGN_ENTITLEMENTS = Runner/Runner.entitlements;
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				CLANG_ENABLE_MODULES = YES;
@@ -685,6 +692,7 @@
 			isa = XCBuildConfiguration;
 			baseConfigurationReference = 9740EEB21CF90195004384FC /* Debugxconfig */;
 			buildSettings = {
+				OTHER_LDFLAGS = ("$(inherited)", "-lresolv");
 				APPLICATION_EXTENSION_API_ONLY = YES;
 				CODE_SIGN_ENTITLEMENTS = PacketTunnel/PacketTunnel.entitlements;
 				CODE_SIGN_STYLE = Automatic;
@@ -711,6 +719,7 @@
 			isa = XCBuildConfiguration;
 			baseConfigurationReference = 7AFA3C8E1D35360C0083082E /* Releasexconfig */;
 			buildSettings = {
+				OTHER_LDFLAGS = ("$(inherited)", "-lresolv");
 				APPLICATION_EXTENSION_API_ONLY = YES;
 				CODE_SIGN_ENTITLEMENTS = PacketTunnel/PacketTunnel.entitlements;
 				CODE_SIGN_STYLE = Automatic;
@@ -738,6 +747,7 @@
 			isa = XCBuildConfiguration;
 			baseConfigurationReference = 7AFA3C8E1D35360C0083082E /* Profilexconfig */;
 			buildSettings = {
+				OTHER_LDFLAGS = ("$(inherited)", "-lresolv");
 				APPLICATION_EXTENSION_API_ONLY = YES;
 				CODE_SIGN_ENTITLEMENTS = PacketTunnel/PacketTunnel.entitlements;
 				CODE_SIGN_STYLE = Automatic;
