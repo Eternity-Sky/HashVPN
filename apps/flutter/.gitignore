@@ -43,3 +43,7 @@ app.*.map.json
 /android/app/debug
 /android/app/profile
 /android/app/release
+
+# iOS build artifacts fetched/built by CI (see .github/workflows/ios.yml)
+ios/Frameworks/Libbox.xcframework
+ios/Runner/libhashvpn_ffi.dylib

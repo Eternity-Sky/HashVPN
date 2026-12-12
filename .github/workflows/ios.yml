@@ -52,10 +52,8 @@ jobs:
           channel: stable
           cache: true
 
-      - name: Wire PacketTunnel target into Xcode project
-        run: |
-          gem install xcodeproj --no-document
-          ruby tool/ios/setup_xcode.rb
+      # project.pbxproj is committed with the PacketTunnel target already
+      # wired in (regenerate locally with `dart run tool/ios/setup_xcode.dart`).
 
       - name: Flutter pub get
         working-directory: apps/flutter
