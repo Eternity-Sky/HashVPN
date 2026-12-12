@@ -8,11 +8,13 @@ import 'providers/license_controller.dart';
 import 'providers/node_catalog_controller.dart';
 import 'providers/theme_controller.dart';
 import 'providers/vpn_controller.dart';
+import 'services/tray_service.dart';
 import 'theme/app_theme.dart';
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
   await ThemeController.instance.load();
+  await TrayService.init();
   runApp(const HashVpnApp());
 }
 
@@ -66,6 +68,9 @@ class _RootState extends State<_Root> with WidgetsBindingObserver {
       _lic = context.read<LicenseController>();
       _lic!.addListener(_onLicenseChanged);
       _wasActive = _lic!.isActive;
+      // Tray "退出" must tear down the tunnel (restore system proxy).
+      TrayService.beforeExit =
+          () => context.read<VpnController>().disconnect();
     });
   }
 
