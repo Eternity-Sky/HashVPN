@@ -244,7 +244,7 @@ function fmtDur(s){ if(s==null) return '永久'; if(s%86400===0) return (s/86400
 function fmtTs(ms){ return ms? new Date(ms).toLocaleString() : '-'; }
 async function load(){
   try{
-    const d = await api('/api/admin/codes');
+    const d = await api('/api/admin/codes', {headers: headers()});
     $('login').style.display='none'; $('app').style.display='block';
     const tb = $('tb'); tb.innerHTML='';
     for(const c of d.codes){
