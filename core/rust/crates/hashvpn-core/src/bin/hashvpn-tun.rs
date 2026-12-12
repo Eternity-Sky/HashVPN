@@ -82,6 +82,24 @@ fn handle_line(
                 Err(e) => Some(err("engine", e)),
             }
         }
+        "restart" => {
+            // Node switch while connected: stop the old session,
+            // then start the new node in the same helper (no new
+            // UAC, no second sing-box process).
+            let node_v = match v.get("node") {
+                Some(n) => n.clone(),
+                None => return Some(err("bad_request", "missing node")),
+            };
+            let node: NodeConfig = match serde_json::from_value(node_v) {
+                Ok(n) => n,
+                Err(e) => return Some(err("bad_request", e)),
+            };
+            let _ = mgr.stop();
+            match mgr.start(&node, ProxyMode::Tun) {
+                Ok(()) => Some(json!({"ok": true, "session": mgr.status()})),
+                Err(e) => Some(err("engine", e)),
+            }
+        }
         "stop" => match mgr.stop() {
             Ok(()) => Some(json!({"ok": true})),
             Err(e) => Some(err("engine", e)),

@@ -108,6 +108,7 @@ class VpnController extends ChangeNotifier {
   }
 
   Future<void> selectNode(NodeConfig node) async {
+    final wasConnected = _state == VpnState.connected;
     _selectedNode = node;
     _latencyMs = null;
     notifyListeners();
@@ -115,6 +116,11 @@ class VpnController extends ChangeNotifier {
     // returns null on failure so the UI shows "--" rather than a fake.
     _latencyMs = await _service.testLatency(node);
     notifyListeners();
+    // Switching nodes while connected restarts the tunnel on the new
+    // node — otherwise stats/ping would keep describing the old node.
+    if (wasConnected) {
+      unawaited(_service.connect(node));
+    }
   }
 
   @override

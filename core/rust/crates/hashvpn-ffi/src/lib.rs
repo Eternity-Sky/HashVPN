@@ -424,40 +424,64 @@ fn helper_exe_path() -> Option<std::path::PathBuf> {
     None
 }
 
-/// Launch the helper elevated via PowerShell `Start-Process -Verb
-/// RunAs` (ShellExecute runas equivalent, no extra deps). Returns
-/// Err if the launcher itself failed; UAC cancellation is detected
-/// later when the helper never binds its port.
+/// Launch the helper elevated via `ShellExecuteExW` with the "runas"
+/// verb — one UAC prompt, no console window, no shell-out. Returns
+/// Err("cancelled") when the user declines UAC (error 1223).
+#[cfg(windows)]
 fn spawn_helper(port: u16, secret: &str) -> Result<(), String> {
+    use std::os::windows::ffi::OsStrExt;
+    use windows_sys::Win32::Foundation::{CloseHandle, GetLastError};
+    use windows_sys::Win32::UI::Shell::{
+        ShellExecuteExW, SHELLEXECUTEINFOW, SEE_MASK_FLAG_NO_UI,
+        SEE_MASK_NOCLOSEPROCESS,
+    };
+
     let exe = helper_exe_path()
         .ok_or_else(|| "hashvpn-tun helper not found".to_string())?;
     let parent = std::process::id();
-    // Single-quoted PowerShell literals; our args contain no quotes.
-    let cmd = format!(
-        "try {{ Start-Process -FilePath '{}' -ArgumentList '--port','{}','--secret','{}','--parent','{}' -Verb RunAs -WindowStyle Hidden -ErrorAction Stop; exit 0 }} catch {{ exit 3 }}",
-        exe.display().to_string().replace('\'', "''"),
-        port,
-        secret,
-        parent
+    let params = format!(
+        "--port {} --secret {} --parent {}",
+        port, secret, parent
     );
-    let out = std::process::Command::new("powershell")
-        .args([
-            "-NoProfile",
-            "-NonInteractive",
-            "-WindowStyle",
-            "Hidden",
-            "-Command",
-            &cmd,
-        ])
-        .output()
-        .map_err(|e| format!("launcher: {}", e))?;
-    if !out.status.success() {
-        return Err(format!(
-            "elevation failed or was cancelled (code {:?})",
-            out.status.code()
-        ));
+    let wide = |s: &str| -> Vec<u16> {
+        std::ffi::OsStr::new(s)
+            .encode_wide()
+            .chain(std::iter::once(0))
+            .collect()
+    };
+    let file = wide(&exe.to_string_lossy());
+    let params_w = wide(&params);
+    let verb = wide("runas");
+
+    unsafe {
+        let mut sei: SHELLEXECUTEINFOW = std::mem::zeroed();
+        sei.cbSize = std::mem::size_of::<SHELLEXECUTEINFOW>() as u32;
+        sei.fMask = SEE_MASK_NOCLOSEPROCESS | SEE_MASK_FLAG_NO_UI;
+        sei.lpVerb = verb.as_ptr();
+        sei.lpFile = file.as_ptr();
+        sei.lpParameters = params_w.as_ptr();
+        sei.nShow = 0; // SW_HIDE
+        if ShellExecuteExW(&mut sei) == 0 {
+            let err = GetLastError();
+            if !sei.hProcess.is_null() {
+                CloseHandle(sei.hProcess);
+            }
+            return Err(if err == 1223 {
+                "elevation cancelled by user".to_string()
+            } else {
+                format!("ShellExecuteEx failed (error {})", err)
+            });
+        }
+        if !sei.hProcess.is_null() {
+            CloseHandle(sei.hProcess);
+        }
     }
     Ok(())
+}
+
+#[cfg(not(windows))]
+fn spawn_helper(_port: u16, _secret: &str) -> Result<(), String> {
+    Err("tun helper unsupported on this platform".into())
 }
 
 fn helper_rpc(cmd: serde_json::Value) -> Result<serde_json::Value, String> {
@@ -570,14 +594,17 @@ fn connect_tun(node: &NodeConfig) -> *mut c_char {
 
     let secret = HELPER.lock().unwrap().as_ref().unwrap().secret.clone();
 
-    // The start command blocks inside the helper until the TUN
-    // session is verified (config check + spawn + real request).
+    // The start/restart command blocks inside the helper until the
+    // TUN session is verified (config check + spawn + real request).
+    // "restart" is used when reusing a live helper — it stops any
+    // running sing-box first (node switch / reconnect).
+    let cmd = if have_helper { "restart" } else { "start" };
     let node_v = match serde_json::to_value(node) {
         Ok(v) => v,
         Err(e) => return error_json("connect", e.to_string()),
     };
     match helper_rpc(serde_json::json!({
-        "cmd": "start",
+        "cmd": cmd,
         "secret": secret,
         "node": node_v,
     })) {

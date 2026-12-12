@@ -31,6 +31,11 @@ pub struct ConfigOverrides {
     pub mode: ProxyMode,
     /// TUN interface name ("" = sing-box default).
     pub tun_interface_name: String,
+    /// TUN interface MTU. Must fit the underlying transport path —
+    /// WS+TLS+VLESS overhead means 9000 causes fragmentation that
+    /// breaks large TLS ClientHellos (e.g. google.com).
+    #[serde(default = "default_tun_mtu")]
+    pub tun_mtu: u32,
     /// Mixed inbound port (must already be allocated by caller).
     pub mixed_listen_port: u16,
     /// Remote DNS server URLs, e.g. "https://1.1.1.1/dns-query".
@@ -49,6 +54,7 @@ impl Default for ConfigOverrides {
         Self {
             mode: ProxyMode::Tun,
             tun_interface_name: "hashvpn0".into(),
+            tun_mtu: default_tun_mtu(),
             mixed_listen_port: 0,
             // Domain-based DoH: IP-literal DoH (e://1.1.1.1) fails the
             // TLS handshake inside sing-box's DNS client; a real
@@ -156,13 +162,17 @@ fn inbounds_section(node: &NodeConfig, ov: &ConfigOverrides) -> Result<Vec<Value
     }
 }
 
+fn default_tun_mtu() -> u32 {
+    1500
+}
+
 fn tun_inbound(ov: &ConfigOverrides) -> Value {
     let mut tun = json!({
         "type": "tun",
         "tag": "tun-in",
         "interface_name": ov.tun_interface_name,
         "address": ["172.19.0.1/30", "fdfe:dcba:9876::1/126"],
-        "mtu": 9000,
+        "mtu": ov.tun_mtu,
         "auto_route": true,
         "strict_route": true,
     });
