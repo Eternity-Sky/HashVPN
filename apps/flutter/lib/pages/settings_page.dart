@@ -198,19 +198,25 @@ class _SettingsPageState extends State<SettingsPage> {
               File? file;
               Object? lastError;
               received = 0;
+              // Each source gets up to 3 resume attempts before we move
+              // on — hopping mirrors on every hiccup caused the
+              // progress bar to restart from ~0 over and over.
+              outer:
               for (final i in order) {
-                try {
-                  file = await svc.download(candidates[i], dest,
-                      (r, t) {
-                    received = r;
-                    total = t;
-                    setDlg(() {});
-                  },
-                      startAt: received);
-                  break;
-                } catch (e) {
-                  lastError = e;
-                  // keep `received` — next mirror resumes via Range
+                for (var attempt = 0; attempt < 3; attempt++) {
+                  try {
+                    file = await svc.download(candidates[i], dest,
+                        (r, t) {
+                      received = r;
+                      total = t;
+                      setDlg(() {});
+                    },
+                        startAt: received);
+                    break outer;
+                  } catch (e) {
+                    lastError = e;
+                    // keep `received` — retry resumes via Range
+                  }
                 }
               }
               if (file == null) throw lastError ?? 'download failed';
