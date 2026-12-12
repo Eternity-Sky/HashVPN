@@ -92,7 +92,19 @@ class AndroidVpnService implements VpnService {
   }
 
   @override
-  Future<int?> testLatency(NodeConfig node) async => null;
+  Future<int?> testLatency(NodeConfig node) async {
+    try {
+      final r = await HashVpnCore.latency(jsonEncode(node.toJson()));
+      // Prefer real proxy RTT; fall back to TCP RTT. Never fabricate.
+      final proxy = r['proxy_rtt_ms'];
+      if (proxy is num) return proxy.toInt();
+      final tcp = r['tcp_rtt_ms'];
+      if (tcp is num) return tcp.toInt();
+      return null;
+    } catch (_) {
+      return null;
+    }
+  }
 
   @override
   void dispose() {

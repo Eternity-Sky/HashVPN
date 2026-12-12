@@ -51,19 +51,10 @@ class _SettingsPageState extends State<SettingsPage> {
   bool _checkingUpdate = false;
   bool _downloading = false;
 
-  /// gh-proxy style mirrors, tried in order — first reachable wins.
-  /// '' = GitHub Releases direct. Only applied to github.com URLs;
-  /// our own worker already serves /dl/* directly.
-  static const _mirrors = [
-    'https://gh-proxy.com/',
-    'https://ghfast.top/',
-    'https://ghproxy.net/',
-    '',
-  ];
-
-  /// Maps a GitHub release asset name to its mirror on our Worker.
-  /// The universal APK has no worker copy (it would be ~200MB), so it
-  /// falls through to the gh-proxy mirrors only.
+  /// All downloads go through our own Worker — single source, no
+  /// mirror hopping (mirror switching was what reset the progress
+  /// bar). Falls back to the canonical URL only for file types the
+  /// Worker doesn't host (e.g. the universal APK).
   static String? _workerDlFor(String canonical) {
     final seg = Uri.tryParse(canonical)?.pathSegments.lastOrNull ?? '';
     const map = {
@@ -77,13 +68,8 @@ class _SettingsPageState extends State<SettingsPage> {
   }
 
   List<String> _downloadCandidates(String canonical) {
-    final urls = <String>[];
     final worker = _workerDlFor(canonical);
-    if (worker != null) urls.add(worker);
-    for (final m in _mirrors) {
-      urls.add(m.isEmpty ? canonical : '$m$canonical');
-    }
-    return urls;
+    return [worker ?? canonical];
   }
 
   Future<void> _checkForUpdates() async {
@@ -184,28 +170,18 @@ class _SettingsPageState extends State<SettingsPage> {
                   '${dir.path}${Platform.pathSeparator}hashvpn'
                   '${isApk ? '.apk' : '.zip'}';
               final svc = UpdateService();
-              // Probe mirrors in parallel, download from the first
-              // that answers — avoids starting on a dead mirror.
               final candidates = _downloadCandidates(canonical);
-              final probeResults = await Future.wait(
-                  candidates.map((u) => svc.probe(u)));
-              final order = [
-                for (var i = 0; i < candidates.length; i++)
-                  if (probeResults[i]) i,
-                for (var i = 0; i < candidates.length; i++)
-                  if (!probeResults[i]) i,
-              ];
               File? file;
               Object? lastError;
               received = 0;
-              // Each source gets up to 3 resume attempts before we move
-              // on — hopping mirrors on every hiccup caused the
-              // progress bar to restart from ~0 over and over.
+              // Up to 3 resume attempts on the single Worker URL —
+              // Range continues from the breakpoint so the progress
+              // bar never jumps backwards.
               outer:
-              for (final i in order) {
+              for (final url in candidates) {
                 for (var attempt = 0; attempt < 3; attempt++) {
                   try {
-                    file = await svc.download(candidates[i], dest,
+                    file = await svc.download(url, dest,
                         (r, t) {
                       received = r;
                       total = t;
