@@ -13,7 +13,6 @@ add_executable(${BINARY_NAME} WIN32
   "win32_window.cpp"
   "${FLUTTER_MANAGED_DIR}/generated_plugin_registrant.cc"
   "Runner.rc"
-  "runner.exe.manifest"
 )
 
 # Apply the standard set of build settings. This can be removed for applications
@@ -38,6 +37,21 @@ target_include_directories(${BINARY_NAME} PRIVATE "${CMAKE_SOURCE_DIR}")
 
 # Run the Flutter tool portions of the build. This must not be removed.
 add_dependencies(${BINARY_NAME} flutter_assemble)
+
+# The app requires administrator for the VPN TUN interface. CMake's
+# default /MANIFESTUAC is asInvoker, so we embed our own manifest
+# post-build with mt.exe (requireAdministrator) — one UAC prompt per
+# app launch, no prompts afterwards.
+file(GLOB _hashvpn_mt "C:/Program Files (x86)/Windows Kits/10/bin/*/x64/mt.exe")
+if(_hashvpn_mt)
+  list(SORT _hashvpn_mt)
+  list(GET _hashvpn_mt -1 HASHVPN_MT_EXE)
+  add_custom_command(TARGET ${BINARY_NAME} POST_BUILD
+    COMMAND "${HASHVPN_MT_EXE}" -manifest "${CMAKE_CURRENT_SOURCE_DIR}/runner.exe.manifest"
+            -outputresource:$<TARGET_FILE:${BINARY_NAME}>;#1
+    COMMENT "Embedding manifest (requireAdministrator)"
+    VERBATIM)
+endif()
 
 # === HashVPN Rust core ===
 # Build the hashvpn-ffi cdylib with cargo and copy hashvpn_ffi.dll next

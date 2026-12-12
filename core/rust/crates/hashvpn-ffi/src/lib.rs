@@ -255,10 +255,14 @@ pub unsafe extern "C" fn hashvpn_connect(
         }
     };
     if mode == ProxyMode::Tun {
-        // TUN requires elevation — route through the UAC helper.
         #[cfg(windows)]
         {
-            return connect_tun(&node);
+            if hashvpn_is_elevated() == 0 {
+                // Non-elevated app: UAC helper path.
+                return connect_tun(&node);
+            }
+            // Elevated app (requireAdministrator manifest): run
+            // sing-box in-process — no helper, no extra process.
         }
         #[cfg(not(windows))]
         {
@@ -266,7 +270,14 @@ pub unsafe extern "C" fn hashvpn_connect(
         }
     }
     match with_manager(|m| {
-        m.start(&node, mode)?;
+        // Restart semantics: a second connect (node switch,
+        // reconnect) replaces the running session instead of
+        // failing with "already running".
+        if m.status().running {
+            m.restart(&node, mode)?;
+        } else {
+            m.start(&node, mode)?;
+        }
         Ok(m.status())
     }) {
         Ok(st) => {
