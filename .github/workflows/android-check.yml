@@ -1,5 +1,9 @@
 name: android-kotlin-check
 
+concurrency:
+  group: android-check-${{ github.ref }}
+  cancel-in-progress: true
+
 # Fast compile-only check for the Android Kotlin/VpnService code.
 # Full release build stays in build.yml — this exists so Kotlin breakage
 # is caught in ~2-3 min instead of waiting for the whole pipeline.

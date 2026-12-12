@@ -1,5 +1,11 @@
 name: build
 
+# Rapid-fire pushes queue up and race on the Pages deployment —
+# always let the newest commit win and cancel stale runs.
+concurrency:
+  group: build-${{ github.ref }}
+  cancel-in-progress: true
+
 on:
   push:
     branches: [main]
