@@ -105,6 +105,23 @@ class _SettingsPageState extends State<SettingsPage> {
             enabled: !nodes.refreshing,
             onTap: _refreshNodes,
           ),
+          ListTile(
+            leading: nodes.checking
+                ? const SizedBox(
+                    width: 20,
+                    height: 20,
+                    child: CircularProgressIndicator(strokeWidth: 2),
+                  )
+                : const Icon(Icons.network_check_rounded, size: 20),
+            title: const Text('Test all nodes'),
+            subtitle: Text(nodes.checking
+                ? 'checking ${nodes.checkDone}/${nodes.checkTotal}…'
+                : nodes.checkError != null
+                    ? 'last run failed: ${nodes.checkError}'
+                    : 'measure real proxy latency per node'),
+            enabled: !nodes.checking && !nodes.refreshing,
+            onTap: nodes.checking ? null : () => nodes.runNodeCheck(),
+          ),
           const Divider(),
           _SectionHeader('About'),
           ListTile(

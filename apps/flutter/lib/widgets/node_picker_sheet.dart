@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 
 import '../models/node.dart';
+import '../models/node_check.dart';
 
 /// Lightweight node picker: name + latency + selected state only.
 Future<void> showNodePicker(
@@ -8,6 +9,7 @@ Future<void> showNodePicker(
   required List<NodeConfig> nodes,
   required String? selectedId,
   required int? latencyMs,
+  Map<String, NodeCheckResult>? checkResults,
   required ValueChanged<NodeConfig> onSelect,
 }) {
   return showModalBottomSheet<void>(
@@ -26,6 +28,20 @@ Future<void> showNodePicker(
               itemBuilder: (ctx, i) {
                 final n = nodes[i];
                 final selected = n.id == selectedId;
+                // Per-node latency: prefer REAL proxy delay from the
+                // batch check; fall back to live probe for the
+                // selected node; TCP-only results are labeled.
+                String latencyLabel;
+                final r = checkResults?[n.id];
+                if (r?.proxyDelayMs != null) {
+                  latencyLabel = '${r!.proxyDelayMs}ms';
+                } else if (r?.tcpRttMs != null) {
+                  latencyLabel = 'tcp ${r!.tcpRttMs}ms';
+                } else if (selected && latencyMs != null) {
+                  latencyLabel = '${latencyMs}ms';
+                } else {
+                  latencyLabel = '--';
+                }
                 return ListTile(
                   title: Text(n.name),
                   subtitle: Text('${n.server}:${n.serverPort}'),
@@ -33,7 +49,7 @@ Future<void> showNodePicker(
                     mainAxisSize: MainAxisSize.min,
                     children: [
                       Text(
-                        latencyMs != null ? '${latencyMs}ms' : '--',
+                        latencyLabel,
                         style: Theme.of(ctx).textTheme.bodySmall,
                       ),
                       const SizedBox(width: 12),

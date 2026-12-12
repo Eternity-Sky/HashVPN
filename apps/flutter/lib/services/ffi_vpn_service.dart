@@ -15,10 +15,11 @@ import 'vpn_service.dart';
 /// [VpnState.connected]. Traffic/speed come from the Clash API polled
 /// every second; latency prefers the real proxy RTT.
 class FfiVpnService implements VpnService {
-  FfiVpnService({this.mode = 'mixed'});
+  FfiVpnService({this.mode = 'tun'});
 
-  /// "mixed" = local 127.0.0.1 proxy (Phase 4 dev mode).
-  /// "tun" = full tunnel (Phase 4.4, needs privileges).
+  /// "tun" = full system tunnel via the elevated helper (product
+  /// default, one UAC prompt per connect). "mixed" = local 127.0.0.1
+  /// proxy — development/diagnostic mode only.
   final String mode;
 
   final _events = StreamController<VpnEvent>.broadcast();
@@ -57,6 +58,11 @@ class FfiVpnService implements VpnService {
     _node = node;
     _reconnectAttempts = 0;
     _statFailures = 0;
+    // TUN needs elevation: surface the permission phase before the
+    // UAC prompt appears inside the native call.
+    if (mode == 'tun' && !await HashVpnCore.isElevated()) {
+      _events.add(const VpnStateEvent(VpnState.requestingPermission));
+    }
     _events.add(const VpnStateEvent(VpnState.connecting));
     try {
       final res = await HashVpnCore.connect(

@@ -129,6 +129,10 @@ class HashVpnCore {
   static Future<String> coreVersion() =>
       _run((lib) => lib.coreVersion().cast<Utf8>().toDartString());
 
+  /// Whether the current process is elevated. Always true off-Windows.
+  static Future<bool> isElevated() =>
+      _run((lib) => lib.isElevated() != 0);
+
   /// Embedded node catalog JSON (schema v1).
   static Future<String> nodesJson() => _run((lib) => _consume(lib, lib.nodesJson()));
 
@@ -247,6 +251,36 @@ class HashVpnCore {
         }
       });
 
+  // ---------- node check (Phase 5.5) ----------
+
+  /// Start the all-nodes check core (separate sing-box process,
+  /// loopback Clash API). [catalogJson] is the nodes catalog JSON.
+  static Future<Map<String, dynamic>> nodecheckStart(String catalogJson) =>
+      _runJson((lib) {
+        final p = catalogJson.toNativeUtf8();
+        try {
+          return lib.nodecheckStart(p);
+        } finally {
+          calloc.free(p);
+        }
+      });
+
+  /// Probe one node: {"tcp_rtt_ms":int?,"proxy_delay_ms":int?}.
+  /// Both null on failure — never fabricated.
+  static Future<Map<String, dynamic>> nodecheckProbe(String nodeJson) =>
+      _runJson((lib) {
+        final p = nodeJson.toNativeUtf8();
+        try {
+          return lib.nodecheckProbe(p);
+        } finally {
+          calloc.free(p);
+        }
+      });
+
+  /// Stop the node-check core.
+  static Future<Map<String, dynamic>> nodecheckStop() =>
+      _runJson((lib) => lib.nodecheckStop());
+
   // ---------- helpers (run inside worker isolate) ----------
 
   static _Lib _bind(DynamicLibrary lib) => _Lib(lib);
@@ -284,6 +318,8 @@ class _Lib {
 
   late final int Function() abiVersion = _lib.lookupFunction<
       Uint32 Function(), int Function()>('hashvpn_abi_version');
+  late final int Function() isElevated = _lib.lookupFunction<
+      Int32 Function(), int Function()>('hashvpn_is_elevated');
   late final Pointer<Utf8> Function() coreVersion = _lib.lookupFunction<
       Pointer<Utf8> Function(), Pointer<Utf8> Function()>(
       'hashvpn_core_version');
@@ -334,4 +370,13 @@ class _Lib {
   late final Pointer<Utf8> Function(Pointer<Utf8>) latency = _lib.lookupFunction<
       Pointer<Utf8> Function(Pointer<Utf8>),
       Pointer<Utf8> Function(Pointer<Utf8>)>('hashvpn_latency');
+  late final Pointer<Utf8> Function(Pointer<Utf8>) nodecheckStart =
+      _lib.lookupFunction<Pointer<Utf8> Function(Pointer<Utf8>),
+          Pointer<Utf8> Function(Pointer<Utf8>)>('hashvpn_nodecheck_start');
+  late final Pointer<Utf8> Function(Pointer<Utf8>) nodecheckProbe =
+      _lib.lookupFunction<Pointer<Utf8> Function(Pointer<Utf8>),
+          Pointer<Utf8> Function(Pointer<Utf8>)>('hashvpn_nodecheck_probe');
+  late final Pointer<Utf8> Function() nodecheckStop = _lib.lookupFunction<
+      Pointer<Utf8> Function(), Pointer<Utf8> Function()>(
+      'hashvpn_nodecheck_stop');
 }

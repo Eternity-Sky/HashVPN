@@ -3,6 +3,7 @@
 /// `ConnectionState` (widgets/async).
 enum VpnState {
   disconnected,
+  requestingPermission,
   connecting,
   connected,
   disconnecting,
@@ -10,6 +11,7 @@ enum VpnState {
   error;
 
   static VpnState fromJson(String? s) => switch (s) {
+        'requesting_permission' => VpnState.requestingPermission,
         'connecting' => VpnState.connecting,
         'connected' => VpnState.connected,
         'disconnecting' => VpnState.disconnecting,
@@ -20,6 +22,7 @@ enum VpnState {
 
   String get label => switch (this) {
         VpnState.disconnected => 'Disconnected',
+        VpnState.requestingPermission => 'Authorizing',
         VpnState.connecting => 'Connecting',
         VpnState.connected => 'Connected',
         VpnState.disconnecting => 'Disconnecting',
@@ -28,6 +31,7 @@ enum VpnState {
       };
 
   bool get isBusy =>
+      this == VpnState.requestingPermission ||
       this == VpnState.connecting ||
       this == VpnState.disconnecting ||
       this == VpnState.reconnecting;

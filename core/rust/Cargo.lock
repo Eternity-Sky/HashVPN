@@ -31,6 +31,7 @@ dependencies = [
  "serde_json",
  "thiserror",
  "url",
+ "windows-sys",
 ]
 
 [[package]]
@@ -40,6 +41,7 @@ dependencies = [
  "hashvpn-core",
  "serde",
  "serde_json",
+ "windows-sys",
 ]
 
 [[package]]
@@ -336,6 +338,21 @@ name = "utf_types"
 version = "1.0.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "3a3b425286980a367278453f3b6d28cdcb134b574e5a35824a6ff5eebad50bb6"
+
+[[package]]
+name = "windows-link"
+version = "0.101.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "f4e57b2aae53a240c62b65069a63eaf8d5fa747f5d0d8e670c5210a98847bce4"
+
+[[package]]
+name = "windows-sys"
+version = "0.101.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "eed2df9f5f458664c87437f6758f0d93085b06433bf66b2b84c23c19f3d2012c"
+dependencies = [
+ "windows-link",
+]
 
 [[package]]
 name = "writeable"

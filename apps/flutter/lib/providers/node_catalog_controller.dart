@@ -1,6 +1,7 @@
 import 'package:flutter/foundation.dart';
 
 import '../models/node.dart';
+import '../services/node_check_service.dart';
 import '../services/node_repository.dart';
 import '../services/subscription_service.dart';
 
@@ -11,11 +12,21 @@ class NodeCatalogController extends ChangeNotifier {
   String? _error;
   bool _loading = true;
   bool _refreshing = false;
+  Map<String, NodeCheckResult> _checkResults = {};
+  bool _checking = false;
+  String? _checkError;
+  int _checkDone = 0;
+  int _checkTotal = 0;
 
   NodeCatalog? get catalog => _catalog;
   String? get error => _error;
   bool get loading => _loading;
   bool get refreshing => _refreshing;
+  Map<String, NodeCheckResult> get checkResults => _checkResults;
+  bool get checking => _checking;
+  String? get checkError => _checkError;
+  int get checkDone => _checkDone;
+  int get checkTotal => _checkTotal;
 
   Future<void> load() async {
     _loading = true;
@@ -23,11 +34,40 @@ class NodeCatalogController extends ChangeNotifier {
     notifyListeners();
     try {
       _catalog = await NodeRepository.load();
+      _checkResults = await NodeCheckService.loadResults();
     } catch (e) {
       _error = e.toString();
       _catalog = null;
     } finally {
       _loading = false;
+      notifyListeners();
+    }
+  }
+
+  /// Batch-probe every node through the Rust check core. Results are
+  /// REAL proxy measurements; failures are recorded, never faked.
+  Future<void> runNodeCheck() async {
+    final cat = _catalog;
+    if (cat == null || _checking) return;
+    _checking = true;
+    _checkError = null;
+    _checkDone = 0;
+    _checkTotal = cat.nodes.length;
+    notifyListeners();
+    try {
+      final catalogJson = await NodeRepository.catalogJson();
+      final results = await NodeCheckService.runAll(
+        catalogJson,
+        onProgress: (d, t) {
+          _checkDone = d;
+          notifyListeners();
+        },
+      );
+      _checkResults = results;
+    } catch (e) {
+      _checkError = e.toString();
+    } finally {
+      _checking = false;
       notifyListeners();
     }
   }

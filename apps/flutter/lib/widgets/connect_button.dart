@@ -19,6 +19,7 @@ class ConnectButton extends StatelessWidget {
           Colors.white,
           Icons.link_rounded,
         ),
+      VpnState.requestingPermission ||
       VpnState.connecting ||
       VpnState.reconnecting =>
         (scheme.surfaceContainerHighest, scheme.primary, Icons.sync_rounded),

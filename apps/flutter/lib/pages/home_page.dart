@@ -37,7 +37,8 @@ class _HomePageState extends State<HomePage> {
   @override
   Widget build(BuildContext context) {
     final c = context.watch<VpnController>();
-    final catalog = context.watch<NodeCatalogController>().catalog;
+    final nodesCtl = context.watch<NodeCatalogController>();
+    final catalog = nodesCtl.catalog;
     final nodes = catalog?.nodes ?? const <NodeConfig>[];
     final theme = Theme.of(context);
     final node = c.selectedNode;
@@ -104,6 +105,7 @@ class _HomePageState extends State<HomePage> {
                             nodes: nodes,
                             selectedId: node?.id,
                             latencyMs: c.latencyMs,
+                            checkResults: nodesCtl.checkResults,
                             onSelect: c.selectNode,
                           ),
                   child: Padding(

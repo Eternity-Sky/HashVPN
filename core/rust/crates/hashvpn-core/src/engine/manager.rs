@@ -85,6 +85,7 @@ struct Inner {
     total_up: u64,
     logs: VecDeque<String>,
     last_error: Option<String>,
+    mode: ProxyMode,
 }
 
 pub struct SingBoxManager {
@@ -113,6 +114,7 @@ impl SingBoxManager {
                 total_up: 0,
                 logs: VecDeque::new(),
                 last_error: None,
+                mode: ProxyMode::Mixed,
             }),
         })
     }
@@ -142,7 +144,7 @@ impl SingBoxManager {
         // Allocate loopback-only ports.
         let proxy_port = alloc_port()?;
         let api_port = alloc_port()?;
-        let api_secret = random_secret();
+        let api_secret = random_token();
 
         let ov = ConfigOverrides {
             mode,
@@ -183,6 +185,10 @@ impl SingBoxManager {
 
         let mut child = binary::spawn(&self.exe, &config_path)
             .map_err(|e| CoreError::Engine(format!("spawn: {}", e)))?;
+        // Job-object guard: if the owner process dies, sing-box dies
+        // with it and the TUN interface/routes are torn down by the
+        // driver — no orphaned VPN state.
+        let _job_guarded = crate::engine::job::guard_child(&mut child);
 
         // Log pump threads.
         let logs = Arc::new(Mutex::new(VecDeque::<String>::new()));
@@ -192,22 +198,61 @@ impl SingBoxManager {
         let proxy_addr = format!("127.0.0.1:{}", proxy_port);
         let api_base = format!("http://127.0.0.1:{}", api_port);
 
-        // Wait for the proxy port, then verify a REAL request.
+        // Wait for readiness, then verify a REAL request through the
+        // tunnel — process liveness alone is NOT success.
         let verify = (|| -> Result<()> {
-            wait_port(&proxy_addr, PORT_WAIT)?;
-            // Real proxied HTTP request. cp.cloudflare.com returns 200/204.
-            let (code, ms) = http::http_get_via_proxy(
-                &proxy_addr,
-                "http://cp.cloudflare.com/",
-                Duration::from_secs(20),
-            )
-            .map_err(|e| CoreError::Engine(format!("proxy verify: {}", e)))?;
-            if code == 0 || code >= 500 {
-                return Err(CoreError::Engine(format!(
-                    "proxy verify bad status {}", code
-                )));
+            match mode {
+                ProxyMode::Mixed => {
+                    wait_port(&proxy_addr, PORT_WAIT)?;
+                    // Real proxied HTTP request. cp.cloudflare.com
+                    // returns 200/204 (some exits 400 — still proves
+                    // the tunnel works, so only >=500 is fatal).
+                    let (code, _ms) = http::http_get_via_proxy(
+                        &proxy_addr,
+                        "http://cp.cloudflare.com/",
+                        Duration::from_secs(20),
+                    )
+                    .map_err(|e| {
+                        CoreError::Engine(format!("proxy verify: {}", e))
+                    })?;
+                    if code == 0 || code >= 500 {
+                        return Err(CoreError::Engine(format!(
+                            "proxy verify bad status {}",
+                            code
+                        )));
+                    }
+                }
+                ProxyMode::Tun => {
+                    // TUN has no local proxy port — verify by making a
+                    // real request that MUST traverse the tunnel
+                    // (default route was captured). Retry while the
+                    // interface/routes/DNS settle.
+                    let deadline = Instant::now() + Duration::from_secs(25);
+                    loop {
+                        match http::http_get(
+                            "http://cp.cloudflare.com/",
+                            None,
+                            Duration::from_secs(8),
+                        ) {
+                            Ok(_) => break,
+                            Err(e) => {
+                                // An HTTP 4xx still proves the tunnel
+                                // delivered a response end-to-end.
+                                if e.starts_with("HTTP 4") {
+                                    break;
+                                }
+                                if Instant::now() >= deadline {
+                                    return Err(CoreError::Engine(format!(
+                                        "tun verify: {}",
+                                        e
+                                    )));
+                                }
+                                std::thread::sleep(Duration::from_millis(700));
+                            }
+                        }
+                    }
+                }
             }
-            let _ = ms;
             Ok(())
         })();
 
@@ -229,6 +274,7 @@ impl SingBoxManager {
             g.api_base = Some(api_base);
             g.api_secret = api_secret;
             g.node_uuid = node.uuid.clone();
+            g.mode = mode;
             g.last_traffic = None;
             g.prev_cumulative = None;
             g.session_down = 0;
@@ -243,6 +289,141 @@ impl SingBoxManager {
             }
         }
         Ok(())
+    }
+
+    /// Node-check mode: one sing-box process holding ALL nodes as
+    /// named outbounds + Clash API. Per-node real proxy latency is
+    /// then measured via `/proxies/{tag}/delay` — no process per
+    /// node, no TUN, no system impact, and it can run alongside an
+    /// active VPN session only if ports don't collide (they won't —
+    /// this uses its own manager instance only when no session runs;
+    /// callers must stop any active session first).
+    pub fn start_check(&self, nodes: &[NodeConfig]) -> Result<()> {
+        {
+            let mut g = self.inner.lock().unwrap();
+            if let Some(c) = &mut g.child {
+                if matches!(c.try_wait(), Ok(None)) {
+                    return Err(CoreError::Engine(
+                        "sing-box already running".into(),
+                    ));
+                }
+            }
+        }
+        let proxy_port = alloc_port()?;
+        let api_port = alloc_port()?;
+        let api_secret = random_token();
+
+        let config = crate::singbox::generate_check_config(
+            nodes,
+            proxy_port,
+            &format!("127.0.0.1:{}", api_port),
+            &api_secret,
+        )
+        .map_err(|e| CoreError::Engine(format!("check config: {}", e)))?;
+        let config_json = config_to_json(&config)
+            .map_err(|e| CoreError::Engine(format!("config json: {}", e)))?;
+
+        let work_dir = std::env::temp_dir().join(format!("hashvpn-{}", std::process::id()));
+        std::fs::create_dir_all(&work_dir)
+            .map_err(|e| CoreError::Engine(format!("workdir: {}", e)))?;
+        let config_path = work_dir.join(format!(
+            "check-{}.json",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_millis())
+                .unwrap_or(0)
+        ));
+        std::fs::write(&config_path, &config_json)
+            .map_err(|e| CoreError::Engine(format!("write config: {}", e)))?;
+
+        let (ok, out) = self.exe.check(&config_path);
+        if !ok {
+            let _ = std::fs::remove_file(&config_path);
+            let _ = std::fs::remove_dir(&work_dir);
+            return Err(CoreError::Engine(format!(
+                "sing-box check failed: {}",
+                tail(&out, 800)
+            )));
+        }
+
+        let mut child = binary::spawn(&self.exe, &config_path)
+            .map_err(|e| CoreError::Engine(format!("spawn: {}", e)))?;
+        let _job_guarded = crate::engine::job::guard_child(&mut child);
+
+        let logs = Arc::new(Mutex::new(VecDeque::<String>::new()));
+        // No node uuid to redact in check mode.
+        pump_logs(child.stdout.take(), logs.clone(), String::new());
+        pump_logs(child.stderr.take(), logs.clone(), String::new());
+
+        // Wait for the clash API port, then verify it answers.
+        let api_base = format!("http://127.0.0.1:{}", api_port);
+        let api_ready = (|| -> Result<()> {
+            wait_port(&format!("127.0.0.1:{}", api_port), PORT_WAIT)?;
+            http::http_get(
+                &format!("{}/version", api_base),
+                Some(&api_secret),
+                Duration::from_secs(5),
+            )
+            .map_err(|e| CoreError::Engine(format!("clash api: {}", e)))?;
+            Ok(())
+        })();
+        if let Err(e) = api_ready {
+            let _ = child.kill();
+            let _ = child.wait();
+            let _ = std::fs::remove_file(&config_path);
+            let _ = std::fs::remove_dir(&work_dir);
+            return Err(e);
+        }
+
+        {
+            let mut g = self.inner.lock().unwrap();
+            g.child = Some(child);
+            g.started_at = Some(Instant::now());
+            g.config_path = Some(config_path);
+            g.work_dir = Some(work_dir);
+            g.proxy_addr = Some(format!("127.0.0.1:{}", proxy_port));
+            g.api_base = Some(api_base);
+            g.api_secret = api_secret;
+            g.node_uuid = String::new();
+            g.last_traffic = None;
+            g.prev_cumulative = None;
+            g.session_down = 0;
+            g.session_up = 0;
+            g.total_down = 0;
+            g.total_up = 0;
+            g.last_error = None;
+            let mut pump = logs.lock().unwrap();
+            for line in pump.drain(..) {
+                push_log(&mut g.logs, line);
+            }
+        }
+        Ok(())
+    }
+
+    /// Real proxy latency for one outbound tag via Clash API
+    /// `/proxies/{tag}/delay`. Returns milliseconds.
+    pub fn node_delay(&self, tag: &str, timeout_ms: u64) -> Result<u64> {
+        let g = self.inner.lock().unwrap();
+        let (base, secret) = match (&g.api_base, g.api_secret.is_empty()) {
+            (Some(b), false) => (b.clone(), g.api_secret.clone()),
+            _ => return Err(CoreError::Engine("nodecheck not running".into())),
+        };
+        let url = format!(
+            "{}/proxies/{}/delay?timeout={}&url=http%3A%2F%2Fwww.gstatic.com%2Fgenerate_204",
+            base, tag, timeout_ms
+        );
+        let body = http::http_get(&url, Some(&secret), Duration::from_secs(timeout_ms / 1000 + 5))
+            .map_err(|e| CoreError::Engine(format!("delay {}: {}", tag, e)))?;
+        let v: Value = serde_json::from_str(&body)
+            .map_err(|e| CoreError::Engine(format!("delay parse: {}", e)))?;
+        v["delay"]
+            .as_u64()
+            .ok_or_else(|| CoreError::Engine(format!("no delay for {}", tag)))
+    }
+
+    /// TCP connect RTT to host:port (no proxy involved).
+    pub fn tcp_rtt(host: &str, port: u16) -> Option<u64> {
+        tcp_rtt(host, port, Duration::from_secs(4))
     }
 
     /// Graceful-ish stop: sing-box has no stdin protocol, so we kill
@@ -422,15 +603,36 @@ impl SingBoxManager {
     }
 
     /// Measure latency: TCP RTT to the node server, and (when running)
-    /// real proxy latency via CONNECT through the mixed inbound.
+    /// real proxy latency — CONNECT through mixed inbound, or a real
+    /// HTTP request through the TUN tunnel.
     pub fn latency(&self, node: &NodeConfig) -> Result<Value> {
         let tcp_rtt = tcp_rtt(node.server.as_str(), node.server_port, Duration::from_secs(4));
-        let proxy_ms = {
+        let (mode, proxy_addr) = {
             let g = self.inner.lock().unwrap();
-            g.proxy_addr.clone().and_then(|pa| {
+            (g.mode, g.proxy_addr.clone())
+        };
+        let proxy_ms = match mode {
+            ProxyMode::Mixed => proxy_addr.and_then(|pa| {
                 http::proxy_connect_ok(&pa, "www.gstatic.com", 443, Duration::from_secs(10))
                     .ok()
-            })
+                    .map(|ms| ms as u64)
+            }),
+            ProxyMode::Tun => {
+                // Real request through the tunnel; any HTTP response
+                // (even 4xx from the exit) proves the path works.
+                let t0 = Instant::now();
+                match http::http_get(
+                    "http://cp.cloudflare.com/",
+                    None,
+                    Duration::from_secs(10),
+                ) {
+                    Ok(_) => Some(t0.elapsed().as_millis() as u64),
+                    Err(e) if e.starts_with("HTTP 4") => {
+                        Some(t0.elapsed().as_millis() as u64)
+                    }
+                    _ => None,
+                }
+            }
         };
         Ok(json!({
             "tcp_rtt_ms": tcp_rtt,
@@ -441,7 +643,7 @@ impl SingBoxManager {
 
 // ---- helpers ----
 
-fn alloc_port() -> Result<u16> {
+pub fn alloc_port() -> Result<u16> {
     let l = TcpListener::bind("127.0.0.1:0")
         .map_err(|e| CoreError::Engine(format!("alloc port: {}", e)))?;
     Ok(l
@@ -527,7 +729,9 @@ fn redact(line: &str, uuid: &str) -> String {
     line.replace(uuid, "<redacted>")
 }
 
-fn random_secret() -> String {
+/// Cryptographically-weak-but-unique hex token for localhost IPC
+/// secrets (Clash API, helper auth). 128 bits of xorshift output.
+pub fn random_token() -> String {
     use std::time::{SystemTime, UNIX_EPOCH};
     // 128-bit secret from system time + pid + an atomic counter,
     // hex-encoded. Sufficient for a localhost-only Clash API.

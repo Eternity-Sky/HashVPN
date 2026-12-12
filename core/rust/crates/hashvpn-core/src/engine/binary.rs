@@ -35,14 +35,18 @@ impl SingBox {
             let mut dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
             for _ in 0..6 {
                 dir.pop();
-                let exe = if cfg!(windows) {
-                    dir.join("vendor/sing-box/sing-box.exe")
-                } else {
-                    dir.join("vendor/sing-box/sing-box")
-                };
-                if exe.exists() {
-                    v.push(exe);
-                    break;
+                push_vendor_candidate(&mut v, &dir);
+            }
+            // Also walk up from the running executable — covers the
+            // Flutter runner output dir and installed layouts where
+            // CARGO_MANIFEST_DIR does not exist.
+            if let Ok(exe) = std::env::current_exe() {
+                let mut dir = exe;
+                for _ in 0..8 {
+                    if !dir.pop() {
+                        break;
+                    }
+                    push_vendor_candidate(&mut v, &dir);
                 }
             }
             v
@@ -114,6 +118,17 @@ impl SingBox {
             }
             Err(e) => (false, e.to_string()),
         }
+    }
+}
+
+fn push_vendor_candidate(v: &mut Vec<PathBuf>, dir: &std::path::Path) {
+    let exe = if cfg!(windows) {
+        dir.join("vendor/sing-box/sing-box.exe")
+    } else {
+        dir.join("vendor/sing-box/sing-box")
+    };
+    if exe.exists() {
+        v.push(exe);
     }
 }
 

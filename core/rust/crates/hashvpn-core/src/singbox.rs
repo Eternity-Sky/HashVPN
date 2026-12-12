@@ -402,6 +402,81 @@ fn validate_config(config: &Value) -> Result<()> {
     Ok(())
 }
 
+/// Generate a diagnostic config holding EVERY node as a named VLESS
+/// outbound plus a Clash API. Used by node-check mode: the Clash API
+/// `/proxies/{tag}/delay` endpoint measures REAL proxy latency per
+/// node without spawning a process per node and without touching the
+/// system VPN.
+///
+/// `proxy_port`/`api_port` must be pre-allocated loopback ports;
+/// `api_secret` must be random.
+pub fn generate_check_config(
+    nodes: &[NodeConfig],
+    proxy_port: u16,
+    api_listen: &str,
+    api_secret: &str,
+) -> Result<Value> {
+    if nodes.is_empty() {
+        return Err(CoreError::ConfigGeneration("empty node list".into()));
+    }
+    // Tag must be unique — catalog guarantees unique ids, but be safe.
+    let mut seen = std::collections::HashSet::new();
+    let mut outbounds: Vec<Value> = Vec::new();
+    for n in nodes {
+        if !seen.insert(n.id.clone()) {
+            return Err(CoreError::ConfigGeneration(format!(
+                "duplicate node id '{}'",
+                n.id
+            )));
+        }
+        let mut ob = vless_outbound(n)?;
+        if let Some(o) = ob.as_object_mut() {
+            o.insert("tag".into(), json!(n.id));
+        }
+        outbounds.push(ob);
+    }
+    outbounds.push(json!({ "type": "direct", "tag": "direct" }));
+    outbounds.push(json!({ "type": "block", "tag": "block" }));
+    // Selector keeps the "proxy" tag invariant and gives the mixed
+    // inbound a working default outbound (first node).
+    outbounds.push(json!({
+        "type": "selector",
+        "tag": "proxy",
+        "outbounds": nodes.iter().map(|n| n.id.clone()).collect::<Vec<_>>(),
+        "default": nodes[0].id,
+        "interrupt_exist_connections": false,
+    }));
+
+    let config = json!({
+        "log": { "level": "warn", "timestamp": true },
+        "dns": {
+            "servers": [{ "type": "local", "tag": "local" }],
+            "final": "local",
+        },
+        "inbounds": [{
+            "type": "mixed",
+            "tag": "mixed-in",
+            "listen": "127.0.0.1",
+            "listen_port": proxy_port,
+        }],
+        "outbounds": outbounds,
+        "route": {
+            "default_domain_resolver": "local",
+            "rules": [{ "action": "sniff" }],
+            "final": "proxy",
+            "auto_detect_interface": true,
+        },
+        "experimental": {
+            "clash_api": {
+                "external_controller": api_listen,
+                "secret": api_secret,
+            }
+        },
+    });
+    validate_config_pub(&config)?;
+    Ok(config)
+}
+
 /// Public wrapper for manager-side pre-flight checks.
 pub fn validate_config_pub(config: &Value) -> Result<()> {
     validate_config(config)

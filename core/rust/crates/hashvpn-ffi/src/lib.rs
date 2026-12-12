@@ -48,9 +48,9 @@ fn to_cstring(value: &serde_json::Value) -> *mut c_char {
         .into_raw()
 }
 
-fn error_json(code: &str, msg: &str) -> *mut c_char {
+fn error_json(code: &str, msg: impl AsRef<str>) -> *mut c_char {
     to_cstring(&serde_json::json!({
-        "error": { "code": code, "message": msg }
+        "error": { "code": code, "message": msg.as_ref() }
     }))
 }
 
@@ -254,6 +254,17 @@ pub unsafe extern "C" fn hashvpn_connect(
             _ => ProxyMode::Mixed,
         }
     };
+    if mode == ProxyMode::Tun {
+        // TUN requires elevation — route through the UAC helper.
+        #[cfg(windows)]
+        {
+            return connect_tun(&node);
+        }
+        #[cfg(not(windows))]
+        {
+            return error_json("connect", "tun mode unsupported on this platform");
+        }
+    }
     match with_manager(|m| {
         m.start(&node, mode)?;
         Ok(m.status())
@@ -267,9 +278,17 @@ pub unsafe extern "C" fn hashvpn_connect(
     }
 }
 
-/// Disconnect: kill sing-box, release ports, remove config.
+/// Disconnect: if a TUN helper session exists, ask it to shut down
+/// (helper stops sing-box, exits, Job object reaps everything);
+/// otherwise stop the in-process mixed session.
 #[no_mangle]
 pub extern "C" fn hashvpn_disconnect() -> *mut c_char {
+    let has_helper = HELPER.lock().unwrap().is_some();
+    if has_helper {
+        let r = helper_cmd("shutdown", serde_json::json!({}));
+        *HELPER.lock().unwrap() = None;
+        return r;
+    }
     match with_manager(|m| m.stop()) {
         Ok(()) => ok_json(&serde_json::json!({ "ok": true })),
         Err(e) => e,
@@ -279,6 +298,10 @@ pub extern "C" fn hashvpn_disconnect() -> *mut c_char {
 /// Point-in-time status (does NOT hit the network).
 #[no_mangle]
 pub extern "C" fn hashvpn_status() -> *mut c_char {
+    let has_helper = HELPER.lock().unwrap().is_some();
+    if has_helper {
+        return helper_cmd("status", serde_json::json!({}));
+    }
     match with_manager(|m| Ok(m.status())) {
         Ok(st) => ok_json(&st),
         Err(e) => e,
@@ -288,6 +311,10 @@ pub extern "C" fn hashvpn_status() -> *mut c_char {
 /// Poll Clash API traffic + rates. Call ~1/second while connected.
 #[no_mangle]
 pub extern "C" fn hashvpn_stats() -> *mut c_char {
+    let has_helper = HELPER.lock().unwrap().is_some();
+    if has_helper {
+        return helper_cmd("stats", serde_json::json!({}));
+    }
     match with_manager(|m| Ok(m.poll_stats())) {
         Ok(st) => ok_json(&st),
         Err(e) => e,
@@ -297,6 +324,13 @@ pub extern "C" fn hashvpn_stats() -> *mut c_char {
 /// Recent sing-box log lines (already redacted), newest last.
 #[no_mangle]
 pub unsafe extern "C" fn hashvpn_logs(n: c_int) -> *mut c_char {
+    let has_helper = HELPER.lock().unwrap().is_some();
+    if has_helper {
+        return helper_cmd(
+            "logs",
+            serde_json::json!({"n": if n <= 0 { 100 } else { n } }),
+        );
+    }
     let count = if n <= 0 { 100 } else { n as usize };
     match with_manager(|m| Ok(m.logs(count))) {
         Ok(lines) => ok_json(&serde_json::json!({ "lines": lines })),
@@ -319,6 +353,399 @@ pub unsafe extern "C" fn hashvpn_latency(node_json: *const c_char) -> *mut c_cha
     match with_manager(|m| m.latency(&node)) {
         Ok(v) => to_cstring(&v),
         Err(ptr) => ptr,
+    }
+}
+
+// ---- elevated TUN helper (Phase 5) ----
+//
+// TUN needs admin. Instead of elevating the whole app we spawn
+// `hashvpn-tun.exe` via ShellExecute "runas" (one UAC prompt) and
+// drive it over loopback JSON-lines IPC. The helper owns the
+// sing-box child inside a Job Object and watches our PID — UI crash
+// or helper crash can never orphan a TUN interface.
+
+struct HelperSession {
+    port: u16,
+    secret: String,
+}
+
+static HELPER: Mutex<Option<HelperSession>> = Mutex::new(None);
+
+fn helper_exe_path() -> Option<std::path::PathBuf> {
+    if let Ok(p) = std::env::var("HASHVPN_TUN_HELPER") {
+        let p = std::path::PathBuf::from(p);
+        if p.exists() {
+            return Some(p);
+        }
+    }
+    let name = if cfg!(windows) {
+        "hashvpn-tun.exe"
+    } else {
+        "hashvpn-tun"
+    };
+    let mut dirs: Vec<std::path::PathBuf> = Vec::new();
+    if let Ok(exe) = std::env::current_exe() {
+        let mut d = exe;
+        for _ in 0..10 {
+            if !d.pop() {
+                break;
+            }
+            dirs.push(d.clone());
+        }
+    }
+    if let Ok(cwd) = std::env::current_dir() {
+        let mut d = cwd;
+        for _ in 0..8 {
+            dirs.push(d.clone());
+            if !d.pop() {
+                break;
+            }
+        }
+    }
+    for d in dirs {
+        // 1) sibling of the host exe/dll (cargo target dir, runner dir)
+        let p = d.join(name);
+        if p.exists() {
+            return Some(p);
+        }
+        // 2) cargo workspace target dirs relative to a source tree
+        for profile in ["debug", "release"] {
+            let p = d
+                .join("core")
+                .join("rust")
+                .join("target")
+                .join(profile)
+                .join(name);
+            if p.exists() {
+                return Some(p);
+            }
+        }
+    }
+    None
+}
+
+/// Launch the helper elevated via PowerShell `Start-Process -Verb
+/// RunAs` (ShellExecute runas equivalent, no extra deps). Returns
+/// Err if the launcher itself failed; UAC cancellation is detected
+/// later when the helper never binds its port.
+fn spawn_helper(port: u16, secret: &str) -> Result<(), String> {
+    let exe = helper_exe_path()
+        .ok_or_else(|| "hashvpn-tun helper not found".to_string())?;
+    let parent = std::process::id();
+    // Single-quoted PowerShell literals; our args contain no quotes.
+    let cmd = format!(
+        "try {{ Start-Process -FilePath '{}' -ArgumentList '--port','{}','--secret','{}','--parent','{}' -Verb RunAs -WindowStyle Hidden -ErrorAction Stop; exit 0 }} catch {{ exit 3 }}",
+        exe.display().to_string().replace('\'', "''"),
+        port,
+        secret,
+        parent
+    );
+    let out = std::process::Command::new("powershell")
+        .args([
+            "-NoProfile",
+            "-NonInteractive",
+            "-WindowStyle",
+            "Hidden",
+            "-Command",
+            &cmd,
+        ])
+        .output()
+        .map_err(|e| format!("launcher: {}", e))?;
+    if !out.status.success() {
+        return Err(format!(
+            "elevation failed or was cancelled (code {:?})",
+            out.status.code()
+        ));
+    }
+    Ok(())
+}
+
+fn helper_rpc(cmd: serde_json::Value) -> Result<serde_json::Value, String> {
+    let sess = HELPER
+        .lock()
+        .unwrap()
+        .as_ref()
+        .map(|s| (s.port, s.secret.clone()))
+        .ok_or_else(|| "no helper session".to_string())?;
+    let addr = format!("127.0.0.1:{}", sess.0);
+    let sock = addr
+        .to_socket_addrs()
+        .map_err(|e| e.to_string())?
+        .next()
+        .ok_or("bad addr")?;
+    let mut stream = std::net::TcpStream::connect_timeout(
+        &sock,
+        std::time::Duration::from_secs(5),
+    )
+    .map_err(|e| format!("helper unreachable: {}", e))?;
+    stream
+        .set_read_timeout(Some(std::time::Duration::from_secs(60)))
+        .map_err(|e| e.to_string())?;
+    stream
+        .set_write_timeout(Some(std::time::Duration::from_secs(10)))
+        .map_err(|e| e.to_string())?;
+    use std::io::{BufRead, BufReader, Write};
+    use std::net::ToSocketAddrs;
+    let mut line = serde_json::to_string(&cmd).map_err(|e| e.to_string())?;
+    line.push('\n');
+    stream.write_all(line.as_bytes()).map_err(|e| e.to_string())?;
+    let mut resp = String::new();
+    BufReader::new(stream)
+        .read_line(&mut resp)
+        .map_err(|e| format!("helper read: {}", e))?;
+    serde_json::from_str(resp.trim()).map_err(|e| format!("helper resp: {}", e))
+}
+
+/// Full TUN connect: spawn elevated helper -> wait for IPC -> send
+/// start (helper does config+check+spawn+verify internally).
+fn connect_tun(node: &NodeConfig) -> *mut c_char {
+    // Reuse a live helper if one exists (reconnect path must NOT
+    // re-prompt UAC). A dead helper is replaced.
+    let mut have_helper = false;
+    let sess_secret = HELPER
+        .lock()
+        .unwrap()
+        .as_ref()
+        .map(|s| s.secret.clone());
+    if let Some(secret) = sess_secret {
+        have_helper = matches!(
+            helper_rpc(serde_json::json!({"cmd": "ping", "secret": secret})),
+            Ok(v) if v["ok"] == true
+        );
+    }
+    if !have_helper {
+        *HELPER.lock().unwrap() = None;
+    }
+
+    if !have_helper {
+        *HELPER.lock().unwrap() = None;
+        let port = match hashvpn_core::engine::alloc_port() {
+            Ok(p) => p,
+            Err(e) => return error_json("connect", e.to_string()),
+        };
+        let secret = hashvpn_core::engine::random_token();
+
+        if let Err(e) = spawn_helper(port, &secret) {
+            return error_json("permission", e);
+        }
+
+        // Wait for the helper to bind (UAC prompt + process start).
+        let deadline =
+            std::time::Instant::now() + std::time::Duration::from_secs(30);
+        let mut up = false;
+        while std::time::Instant::now() < deadline {
+            if std::net::TcpStream::connect_timeout(
+                &std::net::SocketAddr::from(([127, 0, 0, 1], port)),
+                std::time::Duration::from_millis(400),
+            )
+            .is_ok()
+            {
+                up = true;
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(200));
+        }
+        if !up {
+            return error_json(
+                "permission",
+                "helper did not start — UAC cancelled or launch failed",
+            );
+        }
+
+        *HELPER.lock().unwrap() = Some(HelperSession {
+            port,
+            secret: secret.clone(),
+        });
+
+        // ping handshake (auth check)
+        match helper_rpc(serde_json::json!({"cmd": "ping", "secret": secret})) {
+            Ok(v) if v["ok"] == true => {}
+            Ok(v) => return error_json("connect", format!("helper ping: {}", v)),
+            Err(e) => {
+                *HELPER.lock().unwrap() = None;
+                return error_json("connect", e);
+            }
+        }
+    }
+
+    let secret = HELPER.lock().unwrap().as_ref().unwrap().secret.clone();
+
+    // The start command blocks inside the helper until the TUN
+    // session is verified (config check + spawn + real request).
+    let node_v = match serde_json::to_value(node) {
+        Ok(v) => v,
+        Err(e) => return error_json("connect", e.to_string()),
+    };
+    match helper_rpc(serde_json::json!({
+        "cmd": "start",
+        "secret": secret,
+        "node": node_v,
+    })) {
+        Ok(v) => {
+            if v["ok"] == true {
+                let mut out = v;
+                if let Some(o) = out.as_object_mut() {
+                    o.insert("ok".into(), serde_json::json!(true));
+                }
+                to_cstring(&out)
+            } else {
+                let msg = v["error"]["message"].as_str().unwrap_or("start failed");
+                let code = v["error"]["code"].as_str().unwrap_or("engine");
+                // Helper may still be alive; keep session for retry.
+                error_json(code, msg)
+            }
+        }
+        Err(e) => {
+            *HELPER.lock().unwrap() = None;
+            error_json("connect", e)
+        }
+    }
+}
+
+fn helper_cmd(cmd: &str, extra: serde_json::Value) -> *mut c_char {
+    if HELPER.lock().unwrap().is_none() {
+        return error_json("engine", "no active tun session");
+    }
+    let mut v = serde_json::json!({"cmd": cmd});
+    if let (Some(o), Some(e)) = (v.as_object_mut(), extra.as_object()) {
+        for (k, val) in e {
+            o.insert(k.clone(), val.clone());
+        }
+    }
+    if let Some(s) = HELPER.lock().unwrap().as_ref() {
+        v["secret"] = serde_json::json!(s.secret);
+    }
+    match helper_rpc(v) {
+        Ok(resp) => to_cstring(&resp),
+        Err(e) => {
+            // Helper gone — session is dead.
+            *HELPER.lock().unwrap() = None;
+            error_json("engine", e)
+        }
+    }
+}
+
+// ---- node check (Phase 5.5) ----
+//
+// A SECOND manager instance runs the all-nodes check config so node
+// detection can run while a VPN session is active (separate process,
+// separate ports, loopback-only Clash API).
+
+static CHECK_MANAGER: Mutex<Option<SingBoxManager>> = Mutex::new(None);
+
+fn with_check_manager<F, T>(f: F) -> std::result::Result<T, *mut c_char>
+where
+    F: FnOnce(&SingBoxManager) -> hashvpn_core::Result<T>,
+{
+    let mut slot = CHECK_MANAGER.lock().unwrap();
+    if slot.is_none() {
+        match SingBoxManager::new() {
+            Ok(m) => *slot = Some(m),
+            Err(e) => return Err(err_from_core(e)),
+        }
+    }
+    f(slot.as_ref().unwrap()).map_err(err_from_core)
+}
+
+/// Start node-check mode with the full catalog JSON
+/// ({"nodes":[...NodeConfig...]}). Blocks until the check core's
+/// Clash API is verified.
+#[no_mangle]
+pub unsafe extern "C" fn hashvpn_nodecheck_start(catalog_json: *const c_char) -> *mut c_char {
+    let s = match cstr_to_str(catalog_json) {
+        Ok(s) => s,
+        Err(e) => return error_json("nodecheck", e),
+    };
+    let nodes: Vec<NodeConfig> = match serde_json::from_str::<serde_json::Value>(s)
+        .ok()
+        .and_then(|v| serde_json::from_value(v["nodes"].clone()).ok())
+    {
+        Some(n) => n,
+        None => return error_json("nodecheck", "catalog.nodes missing"),
+    };
+    match with_check_manager(|m| m.start_check(&nodes)) {
+        Ok(()) => ok_json(&serde_json::json!({"ok": true, "count": nodes.len()})),
+        Err(ptr) => ptr,
+    }
+}
+
+/// Probe one node: TCP RTT to server:port + REAL proxy latency via
+/// Clash API delay test through that node's VLESS outbound.
+/// `node_json` is a single NodeConfig. Returns
+/// {"tcp_rtt_ms":..,"proxy_delay_ms":..} — nulls on failure, never fake.
+#[no_mangle]
+pub unsafe extern "C" fn hashvpn_nodecheck_probe(node_json: *const c_char) -> *mut c_char {
+    let s = match cstr_to_str(node_json) {
+        Ok(s) => s,
+        Err(e) => return error_json("nodecheck", e),
+    };
+    let node: NodeConfig = match serde_json::from_str(s) {
+        Ok(n) => n,
+        Err(e) => return error_json("nodecheck", e.to_string()),
+    };
+    let tcp = SingBoxManager::tcp_rtt(&node.server, node.server_port);
+    let proxy_ms = match with_check_manager(|m| m.node_delay(&node.id, 8000)) {
+        Ok(ms) => Some(ms),
+        Err(ptr) => {
+            // probe failures are data, not fatal — free the error
+            // string and report null.
+            unsafe { hashvpn_free_string(ptr) };
+            None
+        }
+    };
+    to_cstring(&serde_json::json!({
+        "tcp_rtt_ms": tcp,
+        "proxy_delay_ms": proxy_ms,
+    }))
+}
+
+/// Stop node-check mode.
+#[no_mangle]
+pub extern "C" fn hashvpn_nodecheck_stop() -> *mut c_char {
+    match with_check_manager(|m| m.stop()) {
+        Ok(()) => ok_json(&serde_json::json!({"ok": true})),
+        Err(ptr) => ptr,
+    }
+}
+
+/// 1 if the current process is elevated (Windows), else 0.
+/// Non-Windows always returns 1 (no elevation concept needed yet).
+#[no_mangle]
+pub extern "C" fn hashvpn_is_elevated() -> c_int {
+    #[cfg(windows)]
+    {
+        use windows_sys::Win32::Foundation::CloseHandle;
+        use windows_sys::Win32::Security::{
+            GetTokenInformation, TokenElevation, TOKEN_ELEVATION,
+        };
+        use windows_sys::Win32::System::Threading::{
+            GetCurrentProcess, OpenProcessToken,
+        };
+        unsafe {
+            let mut token = std::ptr::null_mut();
+            if OpenProcessToken(GetCurrentProcess(), 0x0008, &mut token) == 0 {
+                return 0;
+            }
+            let mut elev: TOKEN_ELEVATION = std::mem::zeroed();
+            let mut ret_len = 0u32;
+            let ok = GetTokenInformation(
+                token,
+                TokenElevation,
+                &mut elev as *mut _ as *mut _,
+                std::mem::size_of::<TOKEN_ELEVATION>() as u32,
+                &mut ret_len,
+            );
+            CloseHandle(token);
+            if ok != 0 && elev.TokenIsElevated != 0 {
+                1
+            } else {
+                0
+            }
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        1
     }
 }
 

@@ -19,26 +19,29 @@ class NodeRepository {
 
   static const _overrideKey = 'catalog_override_v1';
 
-  static Future<NodeCatalog> load() async {
+  /// Raw JSON of the EFFECTIVE catalog (override > embedded > asset).
+  /// Used by node-check which needs the full node objects.
+  static Future<String> catalogJson() async {
     final prefs = await SharedPreferences.getInstance();
     final override = prefs.getString(_overrideKey);
     if (override != null && override.isNotEmpty) {
       try {
-        return NodeCatalog.fromJson(
-            jsonDecode(override) as Map<String, dynamic>);
+        jsonDecode(override);
+        return override;
       } catch (_) {
-        // Corrupt override — fall through to embedded catalog.
+        // Corrupt override — fall through.
       }
     }
     try {
-      final raw = await HashVpnCore.nodesJson();
-      return NodeCatalog.fromJson(jsonDecode(raw) as Map<String, dynamic>);
+      return await HashVpnCore.nodesJson();
     } catch (_) {
-      // Fall through to bundled asset.
+      return await rootBundle.loadString('assets/nodes.json');
     }
-    final asset = await rootBundle.loadString('assets/nodes.json');
-    return NodeCatalog.fromJson(
-        jsonDecode(asset) as Map<String, dynamic>);
+  }
+
+  static Future<NodeCatalog> load() async {
+    final raw = await catalogJson();
+    return NodeCatalog.fromJson(jsonDecode(raw) as Map<String, dynamic>);
   }
 
   /// Persist a refreshed catalog (raw JSON from hashvpn-core). Only

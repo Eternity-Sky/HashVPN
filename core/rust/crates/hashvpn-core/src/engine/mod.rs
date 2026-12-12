@@ -3,7 +3,8 @@
 
 pub mod binary;
 pub mod http;
+pub mod job;
 pub mod manager;
 
 pub use binary::SingBox;
-pub use manager::{SessionStats, SingBoxManager};
+pub use manager::{alloc_port, random_token, SessionStats, SingBoxManager};
