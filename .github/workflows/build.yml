@@ -114,6 +114,7 @@ jobs:
     permissions:
       pages: write
       id-token: write
+      contents: write
     environment:
       name: github-pages
       url: ${{ steps.deployment.outputs.page_url }}
@@ -140,20 +141,24 @@ jobs:
           cp artifacts/hashvpn-android/app-release.apk "$SITE/hashvpn-android.apk"
 
           # version.json consumed by the app's update checker (no backend).
+          # Downloads go through GitHub Releases so gh-proxy.com can accelerate them.
           VER=$(grep '^version:' apps/flutter/pubspec.yaml | awk '{print $2}' | cut -d+ -f1)
           CODE=$(grep '^version:' apps/flutter/pubspec.yaml | awk '{print $2}' | cut -d+ -f2)
-          BASE="https://eternity-sky.github.io/HashVPN/downloads"
+          TAG="v$VER"
+          REL="https://github.com/Eternity-Sky/HashVPN/releases/download/$TAG"
+          PROXY="https://gh-proxy.com"
+          echo "APP_VERSION=$VER" >> "$GITHUB_ENV"
           cat > site/version.json <<EOF
           {
             "version": "$VER",
             "version_code": ${CODE:-0},
             "notes": "GitHub Actions build",
-            "windows_url": "$BASE/hashvpn-windows-x64.zip",
-            "android_url": "$BASE/hashvpn-android.apk"
+            "windows_url": "$PROXY/$REL/hashvpn-windows-x64.zip",
+            "android_url": "$PROXY/$REL/hashvpn-android.apk"
           }
           EOF
 
-          cat > site/index.html <<'EOF'
+          cat > site/index.html <<EOF
           <!doctype html>
           <html lang="en">
           <head>
@@ -169,14 +174,25 @@ jobs:
           </head>
           <body>
             <h1>HashVPN</h1>
-            <p class="muted">Latest build artifacts. The app checks <code>version.json</code> for updates.</p>
-            <p><a class="btn" href="downloads/hashvpn-windows-x64.zip">Windows x64 (.zip)</a></p>
-            <p><a class="btn" href="downloads/hashvpn-android.apk">Android (.apk)</a></p>
-            <p class="muted">version.json: <a href="version.json">view</a></p>
+            <p class="muted">Latest build artifacts (via gh-proxy mirror of GitHub Releases). The app checks <code>version.json</code> for updates.</p>
+            <p><a class="btn" href="$PROXY/$REL/hashvpn-windows-x64.zip">Windows x64 (.zip)</a></p>
+            <p><a class="btn" href="$PROXY/$REL/hashvpn-android.apk">Android (.apk)</a></p>
+            <p class="muted">version.json: <a href="version.json">view</a> · <a href="$REL">release page</a></p>
           </body>
           </html>
           EOF
           cat site/version.json
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: v${{ env.APP_VERSION }}
+          name: HashVPN v${{ env.APP_VERSION }}
+          body: "Automated build from GitHub Actions."
+          files: |
+            site/downloads/hashvpn-windows-x64.zip
+            site/downloads/hashvpn-android.apk
+          overwrite_files_on_release: true
+          make_latest: true
       - name: Upload Pages artifact
         uses: actions/upload-pages-artifact@v3
         with:
