@@ -7,11 +7,13 @@
 //   licid:{UUID}  -> CODE
 //   file:{type}:meta -> { size, chunks, name, updated_at }
 //   file:{type}:{i}  -> 20 MiB chunk i of the release binary
+//   file:{type}:up:{i}-> staged upload part (raw body, ≤8 MiB each)
 //   version           -> raw JSON text served at /version.json
 //
 // Release files live in KV (chunked because a value caps at 25 MiB).
-// GET /dl/{windows|android} streams them back with Range support so
-// the app's resume-download works.
+// Uploads are staged part-by-part because Workers caps request bodies
+// (~100 MB) below our APK size. GET /dl/{windows|android} streams the
+// assembled file back with Range support for resume downloads.
 //
 // Semantics:
 //   - duration_sec null = permanent. Expiry is computed at check time
@@ -140,10 +142,7 @@ function authorized(request, env) {
 const FILE_TYPES = { windows: 'application/zip', android: 'application/vnd.android.package-archive' };
 const FILE_CHUNK = 20 * 1024 * 1024; // 20 MiB, under the 25 MiB KV limit
 
-async function putFile(env, type, request) {
-  const buf = await request.arrayBuffer();
-  const bytes = new Uint8Array(buf);
-  if (bytes.length === 0) return json({ ok: false, error: 'empty' }, 400);
+async function storeFile(env, type, bytes, name) {
   const chunks = Math.ceil(bytes.length / FILE_CHUNK);
   // Remove stale chunks from a previous larger upload.
   const old = await readJson(env.CODES, `file:${type}:meta`);
@@ -159,10 +158,49 @@ async function putFile(env, type, request) {
   await env.CODES.put(`file:${type}:meta`, JSON.stringify({
     size: bytes.length,
     chunks,
-    name: request.headers.get('x-file-name') || type,
+    name: name || type,
     updated_at: Date.now(),
   }));
-  return json({ ok: true, size: bytes.length, chunks });
+  return { ok: true, size: bytes.length, chunks };
+}
+
+async function putFile(env, type, request) {
+  const buf = await request.arrayBuffer();
+  if (buf.byteLength === 0) return json({ ok: false, error: 'empty' }, 400);
+  return json(await storeFile(env, type, new Uint8Array(buf),
+    request.headers.get('x-file-name') || type));
+}
+
+// Staged multipart upload: PUT .../files/{type}/part/{i} stores one
+// raw chunk under file:{type}:up:{i}; POST .../finalize?n=N assembles
+// parts 0..N-1 in order, stores the file, and deletes the staging keys.
+async function putFilePart(env, type, index, request) {
+  const buf = await request.arrayBuffer();
+  if (buf.byteLength === 0 || buf.byteLength > 16 * 1024 * 1024) {
+    return json({ ok: false, error: 'bad_part_size' }, 400);
+  }
+  await env.CODES.put(`file:${type}:up:${index}`, buf);
+  return json({ ok: true, index, size: buf.byteLength });
+}
+
+async function finalizeFile(request, env, type) {
+  const n = parseInt(new URL(request.url).searchParams.get('n') || '0');
+  if (!n || n > 10000) return json({ ok: false, error: 'bad_n' }, 400);
+  const parts = [];
+  let total = 0;
+  for (let i = 0; i < n; i++) {
+    const buf = await env.CODES.get(`file:${type}:up:${i}`, 'arrayBuffer');
+    if (!buf) return json({ ok: false, error: `missing_part_${i}` }, 400);
+    parts.push(new Uint8Array(buf));
+    total += buf.byteLength;
+    await env.CODES.delete(`file:${type}:up:${i}`);
+  }
+  const all = new Uint8Array(total);
+  let off = 0;
+  for (const p of parts) { all.set(p, off); off += p.byteLength; }
+  const meta = await storeFile(env, type, all,
+    request.headers.get('x-file-name') || type);
+  return json(meta);
 }
 
 async function getFileMeta(env, type) {
@@ -230,7 +268,22 @@ async function serveFile(request, env, type) {
 async function admin(request, env, path) {
   if (!authorized(request, env)) return json({ ok: false, error: 'unauthorized' }, 401);
 
-  // PUT /api/admin/files/{windows|android} — raw body upload.
+  // PUT /api/admin/files/{windows|android}/part/{i} — staged upload
+  // chunk (raw body ≤16 MiB), assembled by .../finalize?n=N.
+  const pm = path.match(/^\/api\/admin\/files\/(windows|android)\/part\/(\d+)$/);
+  if (pm) {
+    if (request.method === 'PUT' || request.method === 'POST') {
+      return await putFilePart(env, pm[1], parseInt(pm[2]), request);
+    }
+    return json({ ok: false, error: 'method' }, 405);
+  }
+  const fz = path.match(/^\/api\/admin\/files\/(windows|android)\/finalize$/);
+  if (fz) {
+    if (request.method === 'POST') return await finalizeFile(request, env, fz[1]);
+    return json({ ok: false, error: 'method' }, 405);
+  }
+
+  // PUT /api/admin/files/{windows|android} — raw body upload (small files).
   const fm = path.match(/^\/api\/admin\/files\/(windows|android)$/);
   if (fm) {
     if (request.method === 'PUT' || request.method === 'POST') {
@@ -248,6 +301,13 @@ async function admin(request, env, path) {
         }
         await env.CODES.delete(`file:${fm[1]}:meta`);
       }
+      // Also drop any aborted staged-upload parts.
+      let cursor;
+      do {
+        const list = await env.CODES.list({ prefix: `file:${fm[1]}:up:`, cursor });
+        for (const k of list.keys) await env.CODES.delete(k.name);
+        cursor = list.list_complete ? undefined : list.cursor;
+      } while (cursor);
       return json({ ok: true });
     }
     return json({ ok: false, error: 'method' }, 405);
