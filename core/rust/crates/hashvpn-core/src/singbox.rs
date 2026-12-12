@@ -12,6 +12,10 @@ pub enum ProxyMode {
     /// mode. OS-level capture is handled by the platform layer
     /// (WinINET system proxy on Windows, VpnService on Android).
     Mixed,
+    /// TUN inbound — used on platforms where the native layer owns
+    /// the tunnel fd (Android VpnService via libbox). Generates a
+    /// tun inbound config; the engine itself is platform-provided.
+    Tun,
 }
 
 impl Default for ProxyMode {
@@ -39,6 +43,8 @@ pub struct ConfigOverrides {
     pub clash_api_listen: String,
     /// Clash API bearer secret.
     pub clash_api_secret: String,
+    /// TUN MTU for ProxyMode::Tun (Android VpnService). 0 = default 1500.
+    pub tun_mtu: u16,
 }
 
 impl Default for ConfigOverrides {
@@ -55,6 +61,7 @@ impl Default for ConfigOverrides {
             log_level: "warn".into(),
             clash_api_listen: String::new(),
             clash_api_secret: String::new(),
+            tun_mtu: 0,
         }
     }
 }
@@ -79,10 +86,20 @@ pub fn generate_config_with(node: &NodeConfig, ov: &ConfigOverrides) -> Result<V
             "mixed mode requires mixed_listen_port".into(),
         ));
     }
+    if ov.tun_mtu > 9000 {
+        return Err(CoreError::ConfigGeneration(
+            "tun_mtu unreasonably large".into(),
+        ));
+    }
 
     let inbounds = inbounds_section(node, ov)?;
     let dns = dns_section(node, &ov.dns_servers)?;
     let outbound = vless_outbound(node)?;
+    // TUN mode needs DNS hijack or tunneled DNS leaks/breaks.
+    let mut rules = vec![json!({ "action": "sniff" })];
+    if ov.mode == ProxyMode::Tun {
+        rules.insert(0, json!({ "protocol": "dns", "action": "hijack-dns" }));
+    }
 
     let mut config = json!({
         "log": {
@@ -98,9 +115,7 @@ pub fn generate_config_with(node: &NodeConfig, ov: &ConfigOverrides) -> Result<V
         ],
         "route": {
             "default_domain_resolver": "local",
-            "rules": [
-                { "action": "sniff" },
-            ],
+            "rules": rules,
             "final": "proxy",
             "auto_detect_interface": true,
         },
@@ -140,13 +155,26 @@ pub fn generate_config_with(node: &NodeConfig, ov: &ConfigOverrides) -> Result<V
 }
 
 fn inbounds_section(_node: &NodeConfig, ov: &ConfigOverrides) -> Result<Vec<Value>> {
-    let _ = ov.mode;
-    Ok(vec![json!({
-        "type": "mixed",
-        "tag": "mixed-in",
-        "listen": "127.0.0.1",
-        "listen_port": ov.mixed_listen_port,
-    })])
+    match ov.mode {
+        ProxyMode::Mixed => Ok(vec![json!({
+            "type": "mixed",
+            "tag": "mixed-in",
+            "listen": "127.0.0.1",
+            "listen_port": ov.mixed_listen_port,
+        })]),
+        ProxyMode::Tun => {
+            let mtu = if ov.tun_mtu == 0 { 1500 } else { ov.tun_mtu };
+            Ok(vec![json!({
+                "type": "tun",
+                "tag": "tun-in",
+                "address": ["172.19.0.1/30"],
+                "mtu": mtu,
+                "auto_route": true,
+                "strict_route": true,
+                "stack": "mixed",
+            })])
+        }
+    }
 }
 
 /// sing-box 1.12+ DNS server format. `local` entries map to the
@@ -564,6 +592,22 @@ mod tests {
             .unwrap();
         assert_eq!(proxy["transport"]["type"], "ws");
         assert_eq!(proxy["transport"]["path"], "/ws");
+    }
+
+    #[test]
+    fn tun_mode_generates_tun_inbound() {
+        let ov = ConfigOverrides {
+            mode: ProxyMode::Tun,
+            ..Default::default()
+        };
+        let cfg = generate_config_with(&reality_node(), &ov).unwrap();
+        let ib = &cfg["inbounds"][0];
+        assert_eq!(ib["type"], "tun");
+        assert_eq!(ib["auto_route"], true);
+        assert_eq!(ib["mtu"], 1500);
+        // DNS hijack rule must precede sniff in tun mode.
+        let rules = cfg["route"]["rules"].as_array().unwrap();
+        assert_eq!(rules[0]["action"], "hijack-dns");
     }
 
     #[test]

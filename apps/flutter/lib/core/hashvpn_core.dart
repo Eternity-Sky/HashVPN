@@ -52,7 +52,10 @@ class HashVpnCore {
           : Platform.isMacOS
               ? 'dylib'
               : 'so';
-      final name = 'hashvpn_ffi.$ext';
+      // Android bundles the cdylib as libhashvpn_ffi.so inside the APK.
+      final name = Platform.isAndroid
+          ? 'libhashvpn_ffi.so'
+          : 'hashvpn_ffi.$ext';
       // 1) bare name: OS loader search (exe dir on Windows).
       try {
         return DynamicLibrary.open(name);

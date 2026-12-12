@@ -2,6 +2,7 @@ import 'dart:io' show Platform;
 
 import 'package:flutter/foundation.dart';
 
+import 'android_vpn_service.dart';
 import 'ffi_vpn_service.dart';
 import 'mock_vpn_service.dart';
 import 'unsupported_vpn_service.dart';
@@ -22,11 +23,13 @@ class VpnServiceFactory {
       debugPrint('HashVPN: using MockVpnService (debug build)');
       return MockVpnService();
     }
-    // Android/iOS have no implemented tunnel backend yet — return an
-    // honest stub instead of crashing on the missing native lib.
-    if (!kIsWeb && (Platform.isAndroid || Platform.isIOS)) {
-      return UnsupportedVpnService(
-          Platform.isAndroid ? 'Android' : 'iOS');
+    // Android runs sing-box in-process via libbox + VpnService.
+    // iOS has no tunnel backend yet — honest stub.
+    if (!kIsWeb && Platform.isAndroid) {
+      return AndroidVpnService();
+    }
+    if (!kIsWeb && Platform.isIOS) {
+      return UnsupportedVpnService('iOS');
     }
     return FfiVpnService();
   }
