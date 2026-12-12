@@ -56,12 +56,22 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: core/rust -> core/rust/target
+      - name: Cache Flutter SDK (windows)
+        id: flutter-cache
+        uses: actions/cache@v4
+        with:
+          path: ${{ runner.temp }}\flutter
+          key: flutter-windows-3.35.5
       - name: Install Flutter
+        if: steps.flutter-cache.outputs.cache-hit != 'true'
         shell: pwsh
         run: |
           $zip = "$env:RUNNER_TEMP\flutter.zip"
           Invoke-WebRequest -Uri "https://storage.googleapis.com/flutter_infra_release/releases/stable/windows/flutter_windows_3.35.5-stable.zip" -OutFile $zip
           Expand-Archive $zip -DestinationPath "$env:RUNNER_TEMP\flutter" -Force
+      - name: Put Flutter on PATH
+        shell: pwsh
+        run: |
           "$env:RUNNER_TEMP\flutter\flutter\bin" | Out-File -FilePath $env:GITHUB_PATH -Append -Encoding utf8
           $env:PATH = "$env:RUNNER_TEMP\flutter\flutter\bin;$env:PATH"
           flutter --version
@@ -116,12 +126,20 @@ jobs:
           cp target/armv7-linux-androideabi/release/libhashvpn_ffi.so "$J/armeabi-v7a/"
           cp target/x86_64-linux-android/release/libhashvpn_ffi.so "$J/x86_64/"
           ls -la "$J"/*/libhashvpn_ffi.so
+      - name: Cache libbox.aar
+        id: libbox-cache
+        uses: actions/cache@v4
+        with:
+          path: apps/flutter/android/app/libs
+          key: libbox-1.14.7
       - name: Fetch libbox.aar
+        if: steps.libbox-cache.outputs.cache-hit != 'true'
         run: |
           mkdir -p apps/flutter/android/app/libs
           curl -fSL --retry 3 -o apps/flutter/android/app/libs/libbox.aar \
             "https://gh-proxy.com/https://github.com/singbox-android/libbox/releases/download/1.14.7/libbox.aar"
-          ls -la apps/flutter/android/app/libs/
+      - name: Setup Gradle cache
+        uses: gradle/actions/setup-gradle@v4
       - uses: subosito/flutter-action@v2
         with:
           flutter-version: '3.35.5'
