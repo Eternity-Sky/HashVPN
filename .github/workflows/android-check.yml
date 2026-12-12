@@ -11,17 +11,7 @@ concurrency:
 on:
   push:
     branches: [master, main]
-    paths:
-      - 'apps/flutter/android/**'
-      - 'apps/flutter/pubspec.yaml'
-      - 'apps/flutter/lib/**'
-      - '.github/workflows/android-check.yml'
   pull_request:
-    paths:
-      - 'apps/flutter/android/**'
-      - 'apps/flutter/pubspec.yaml'
-      - 'apps/flutter/lib/**'
-      - '.github/workflows/android-check.yml'
   workflow_dispatch:
 
 jobs:

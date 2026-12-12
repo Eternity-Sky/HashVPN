@@ -15,6 +15,8 @@ class UpdateService {
   static const _defaultEndpoints = [
     'https://gh-proxy.com/https://github.com/Eternity-Sky/HashVPN'
         '/releases/latest/download/version.json',
+    'https://gh-proxy.com/https://eternity-sky.github.io/HashVPN'
+        '/version.json',
     'https://123.s5a.cc.cd/version.json',
   ];
 

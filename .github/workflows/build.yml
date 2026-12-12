@@ -359,10 +359,24 @@ jobs:
           </html>
           EOF
           cat site/version.json
-      # NOTE: no Worker/KV mirror step — each file upload costs dozens
-      # of KV writes and the free tier caps at 1k/day; the license
-      # system needs that quota. Downloads use GitHub Releases +
-      # gh-proxy mirrors instead.
+      # Keep the Worker's /version.json fresh — it is one of the app's
+      # update-check endpoints and the only one reachable without a
+      # GitHub proxy. Single KV write per build; file mirroring stays
+      # removed (that was the quota hog).
+      - name: Publish version.json to Worker
+        continue-on-error: true
+        env:
+          ADMIN_KEY: ${{ secrets.HASHVPN_ADMIN_KEY }}
+        run: |
+          curl -fsS --retry 3 --max-time 60 -X PUT \
+            "https://123.s5a.cc.cd/api/admin/version" \
+            -H "Authorization: Bearer $ADMIN_KEY" \
+            -H "content-type: application/json" \
+            --data-binary @site/version.json
+      # NOTE: no Worker/KV file mirror step — each file upload costs
+      # dozens of KV writes and the free tier caps at 1k/day; the
+      # license system needs that quota. Downloads use GitHub Releases
+      # + gh-proxy mirrors instead.
       - name: Publish GitHub Release
         uses: softprops/action-gh-release@v2
         with:

@@ -1,22 +1,66 @@
 name: qq-notify
 
+# Releases are created by the build workflow's GITHUB_TOKEN, and events
+# triggered by GITHUB_TOKEN do NOT start new workflow runs — so a plain
+# `release: published` trigger never fires for automated builds. The
+# workflow_run trigger below is what actually notifies every build.
 on:
   release:
     types: [published]
+  workflow_run:
+    workflows: [build]
+    types: [completed]
 
 jobs:
   notify:
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
     steps:
+      - name: Resolve release tag
+        id: tag
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          EVENT_NAME: ${{ github.event_name }}
+          RELEASE_TAG: ${{ github.event.release.tag_name }}
+          WR_CONCLUSION: ${{ github.event.workflow_run.conclusion }}
+          WR_EVENT: ${{ github.event.workflow_run.event }}
+          WR_BRANCH: ${{ github.event.workflow_run.head_branch }}
+          WR_RUN_NUMBER: ${{ github.event.workflow_run.run_number }}
+        run: |
+          set -e
+          if [ "$EVENT_NAME" = "workflow_run" ]; then
+            # Only successful push builds on main produce a release;
+            # the tag is stamped as v0.1.<run_number> by build.yml.
+            if [ "$WR_CONCLUSION" != "success" ] || \
+               [ "$WR_EVENT" != "push" ] || \
+               [ "$WR_BRANCH" != "main" ]; then
+              echo "skip: not a successful main push build"
+              echo "tag=" >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
+            TAG="v0.1.$WR_RUN_NUMBER"
+            # The pages job (which publishes the release) may have been
+            # skipped — verify the tag exists before notifying.
+            if ! gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+              echo "skip: release $TAG not found"
+              echo "tag=" >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
+          else
+            TAG="$RELEASE_TAG"
+          fi
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
       - name: Post release links to QQ group
+        if: steps.tag.outputs.tag != ''
         env:
           QQ_APP_ID: ${{ secrets.QQ_APP_ID }}
           QQ_APP_SECRET: ${{ secrets.QQ_APP_SECRET }}
           QQ_GROUP_OPENID: ${{ secrets.QQ_GROUP_OPENID }}
         run: |
           set -e
-          TAG="${{ github.event.release.tag_name }}"
-          BASE="${{ github.event.release.html_url }}/releases/download/$TAG"
+          TAG="${{ steps.tag.outputs.tag }}"
+          BASE="https://github.com/Eternity-Sky/HashVPN/releases/download/$TAG"
 
           TOKEN=$(curl -fsS -X POST https://bots.qq.com/app/getAppAccessToken \
             -H 'content-type: application/json' \
@@ -26,20 +70,20 @@ jobs:
 
           CONTENT=$(python3 - "$TAG" "$BASE" <<'PY'
           import json, sys
-tag, base = sys.argv[1], sys.argv[2]
-links = [
-    ("Windows x64", f"{base}/hashvpn-windows-x64.zip"),
-    ("Android ARM64", f"{base}/hashvpn-android-arm64-v8a.apk"),
-    ("Android ARMv7", f"{base}/hashvpn-android-armeabi-v7a.apk"),
-    ("Android x86_64", f"{base}/hashvpn-android-x86_64.apk"),
-    ("Android universal", f"{base}/hashvpn-android.apk"),
-]
-body = "\n".join(f"[{n}]({u})" for n, u in links)
-print(json.dumps({
-    "msg_type": 2,
-    "markdown": {"content": f"## HashVPN {tag} 已发布\n\n{body}"},
-}))
-PY
+          tag, base = sys.argv[1], sys.argv[2]
+          links = [
+              ("Windows x64", f"{base}/hashvpn-windows-x64.zip"),
+              ("Android ARM64", f"{base}/hashvpn-android-arm64-v8a.apk"),
+              ("Android ARMv7", f"{base}/hashvpn-android-armeabi-v7a.apk"),
+              ("Android x86_64", f"{base}/hashvpn-android-x86_64.apk"),
+              ("Android universal", f"{base}/hashvpn-android.apk"),
+          ]
+          body = "\n".join(f"[{n}]({u})" for n, u in links)
+          print(json.dumps({
+              "msg_type": 2,
+              "markdown": {"content": f"## HashVPN {tag} 已发布\n\n{body}"},
+          }))
+          PY
           )
 
           curl -fsS -X POST \

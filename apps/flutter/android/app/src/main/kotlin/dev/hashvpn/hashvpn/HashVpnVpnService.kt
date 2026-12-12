@@ -91,6 +91,8 @@ class HashVpnVpnService :
         private const val IFF_POINTOPOINT = 0x10
         private const val IFF_RUNNING = 0x40
         private const val IFF_MULTICAST = 0x1000
+        private const val DNS_RC_NXDOMAIN = 3
+        private const val DNS_TIMEOUT_SECONDS = 10L
     }
 
     private var commandServer: CommandServer? = null
@@ -132,6 +134,7 @@ class HashVpnVpnService :
                     Log.w(TAG, "pre-stop error", e)
                 }
                 Libbox.touch()
+                startPhysicalNetworkMonitor()
                 setupLibbox()
                 logFile = java.io.File(filesDir, "singbox.log")
                 startCommandServer()
@@ -198,6 +201,7 @@ class HashVpnVpnService :
             }
             tunFd?.close()
             tunFd = null
+            stopPhysicalNetworkMonitor()
             running = false
             stopForegroundCompat()
             emit("state", mapOf("state" to "disconnected"))
@@ -207,6 +211,7 @@ class HashVpnVpnService :
 
     override fun onDestroy() {
         stopVpn()
+        runCatching { dnsExecutor.shutdown() }
         super.onDestroy()
     }
 
@@ -511,7 +516,253 @@ class HashVpnVpnService :
         override fun next(): String = items[i++]
     }
 
-    override fun localDNSTransport(): LocalDNSTransport? = null
+    // ---------- platform DNS transport ----------
+    //
+    // sing-box's `local` DNS server is wrapped by libbox's
+    // platformTransport, which delegates real lookups to
+    // LocalDNSTransport. Returning null makes Go fall back to the
+    // system resolver, which on Android resolves DNS server "localhost"
+    // to [::1]:53 -> connection refused -> every domain query fails.
+    // We resolve through the device's real DNS servers instead, the
+    // same approach sing-box-for-android uses (LocalResolver.kt).
+
+    private val dnsExecutor = java.util.concurrent.Executors.newCachedThreadPool()
+    private val localDnsResolver = LocalDnsResolver()
+    private val physicalNetworkLock = Any()
+    private var physicalNetwork: android.net.Network? = null
+    private var physicalNetworkCallback: android.net.ConnectivityManager.NetworkCallback? = null
+
+    // Tracks the underlying (non-VPN) default network. A plain
+    // registerDefaultNetworkCallback returns the tun interface itself
+    // on Android P+, so pre-S we use requestNetwork like SFA does.
+    private fun startPhysicalNetworkMonitor() {
+        synchronized(physicalNetworkLock) {
+            if (physicalNetworkCallback != null) return
+        }
+        val cm = connectivity()
+        val request = android.net.NetworkRequest.Builder()
+            .addCapability(android.net.NetworkCapabilities.NET_CAPABILITY_INTERNET)
+            .addCapability(android.net.NetworkCapabilities.NET_CAPABILITY_NOT_RESTRICTED)
+            .build()
+        val cb = object : android.net.ConnectivityManager.NetworkCallback() {
+            override fun onAvailable(network: android.net.Network) {
+                setPhysicalNetwork(network)
+            }
+            override fun onCapabilitiesChanged(
+                network: android.net.Network,
+                caps: android.net.NetworkCapabilities) {
+                if (caps.hasCapability(
+                        android.net.NetworkCapabilities.NET_CAPABILITY_INTERNET) &&
+                    caps.hasCapability(
+                        android.net.NetworkCapabilities.NET_CAPABILITY_NOT_RESTRICTED)) {
+                    setPhysicalNetwork(network)
+                }
+            }
+            override fun onLost(network: android.net.Network) {
+                synchronized(physicalNetworkLock) {
+                    if (physicalNetwork == network) physicalNetwork = null
+                }
+            }
+        }
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                cm.registerBestMatchingNetworkCallback(request, cb)
+            } else {
+                cm.requestNetwork(request, cb)
+            }
+            synchronized(physicalNetworkLock) { physicalNetworkCallback = cb }
+        } catch (e: Throwable) {
+            Log.w(TAG, "physical network monitor failed", e)
+            try {
+                val active = cm.activeNetwork
+                if (active != null) {
+                    val name = cm.getLinkProperties(active)?.interfaceName
+                    if (!name.isNullOrEmpty() && !name.startsWith("tun")) {
+                        synchronized(physicalNetworkLock) {
+                            physicalNetwork = active
+                        }
+                    }
+                }
+            } catch (e2: Throwable) {
+                Log.w(TAG, "activeNetwork fallback failed", e2)
+            }
+        }
+    }
+
+    private fun setPhysicalNetwork(network: android.net.Network) {
+        synchronized(physicalNetworkLock) { physicalNetwork = network }
+    }
+
+    private fun stopPhysicalNetworkMonitor() {
+        val cb = synchronized(physicalNetworkLock) {
+            physicalNetworkCallback.also {
+                physicalNetworkCallback = null
+                physicalNetwork = null
+            }
+        } ?: return
+        try {
+            connectivity().unregisterNetworkCallback(cb)
+        } catch (e: Throwable) { /* already gone */ }
+    }
+
+    private fun currentPhysicalNetwork(): android.net.Network? {
+        synchronized(physicalNetworkLock) {
+            physicalNetwork?.let { return it }
+        }
+        return try {
+            val cm = connectivity()
+            val active = cm.activeNetwork ?: return null
+            val name = cm.getLinkProperties(active)?.interfaceName
+            if (name.isNullOrEmpty() || name.startsWith("tun")) null else active
+        } catch (e: Throwable) {
+            null
+        }
+    }
+
+    private inner class LocalDnsResolver : LocalDNSTransport {
+        override fun raw(): Boolean =
+            Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q
+
+        override fun exchange(ctx: ExchangeContext, message: ByteArray) {
+            if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) {
+                throw IllegalStateException("raw DNS exchange requires Android Q+")
+            }
+            val network = currentPhysicalNetwork()
+                ?: throw IllegalStateException("missing default network")
+            val signal = android.os.CancellationSignal()
+            ctx.onCancel { signal.cancel() }
+            val latch = java.util.concurrent.CountDownLatch(1)
+            val failure = java.util.concurrent.atomic.AtomicReference<Throwable?>()
+            val callback = object : android.net.DnsResolver.Callback<ByteArray> {
+                override fun onAnswer(answer: ByteArray, rcode: Int) {
+                    if (rcode == 0) {
+                        ctx.rawSuccess(answer)
+                    } else {
+                        ctx.errorCode(rcode)
+                    }
+                    latch.countDown()
+                }
+
+                override fun onError(error: android.net.DnsResolver.DnsException) {
+                    val cause = error.cause
+                    if (cause is android.system.ErrnoException) {
+                        ctx.errnoCode(cause.errno)
+                    } else {
+                        failure.set(error)
+                    }
+                    latch.countDown()
+                }
+            }
+            android.net.DnsResolver.getInstance().rawQuery(
+                network,
+                message,
+                android.net.DnsResolver.FLAG_NO_RETRY,
+                dnsExecutor,
+                signal,
+                callback)
+            if (!latch.await(DNS_TIMEOUT_SECONDS,
+                    java.util.concurrent.TimeUnit.SECONDS)) {
+                ctx.errnoCode(android.system.OsConstants.ETIMEDOUT)
+                return
+            }
+            failure.get()?.let { throw it }
+        }
+
+        override fun lookup(ctx: ExchangeContext, network: String, domain: String) {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                lookupWithDnsResolver(ctx, network, domain)
+            } else {
+                lookupWithNetworkApi(ctx, network, domain)
+            }
+        }
+
+        // Android Q+ path (normally unused — raw() returns true there and
+        // sing-box prefers exchange()). Kept for completeness.
+        private fun lookupWithDnsResolver(
+            ctx: ExchangeContext, network: String, domain: String) {
+            val net = currentPhysicalNetwork()
+                ?: throw IllegalStateException("missing default network")
+            val signal = android.os.CancellationSignal()
+            ctx.onCancel { signal.cancel() }
+            val latch = java.util.concurrent.CountDownLatch(1)
+            val failure = java.util.concurrent.atomic.AtomicReference<Throwable?>()
+            val callback =
+                object : android.net.DnsResolver.Callback<Collection<java.net.InetAddress>> {
+                    override fun onAnswer(
+                        answer: Collection<java.net.InetAddress>, rcode: Int) {
+                        if (rcode == 0) {
+                            ctx.success(answer.mapNotNull { it.hostAddress }
+                                .joinToString("\n"))
+                        } else {
+                            ctx.errorCode(rcode)
+                        }
+                        latch.countDown()
+                    }
+
+                    override fun onError(
+                        error: android.net.DnsResolver.DnsException) {
+                        val cause = error.cause
+                        if (cause is android.system.ErrnoException) {
+                            ctx.errnoCode(cause.errno)
+                        } else {
+                            failure.set(error)
+                        }
+                        latch.countDown()
+                    }
+                }
+            val resolver = android.net.DnsResolver.getInstance()
+            val type = when {
+                network.endsWith("4") -> android.net.DnsResolver.TYPE_A
+                network.endsWith("6") -> android.net.DnsResolver.TYPE_AAAA
+                else -> null
+            }
+            if (type != null) {
+                resolver.query(net, domain, type,
+                    android.net.DnsResolver.FLAG_NO_RETRY,
+                    dnsExecutor, signal, callback)
+            } else {
+                resolver.query(net, domain,
+                    android.net.DnsResolver.FLAG_NO_RETRY,
+                    dnsExecutor, signal, callback)
+            }
+            if (!latch.await(DNS_TIMEOUT_SECONDS,
+                    java.util.concurrent.TimeUnit.SECONDS)) {
+                ctx.errnoCode(android.system.OsConstants.ETIMEDOUT)
+                return
+            }
+            failure.get()?.let { throw it }
+        }
+
+        // Pre-Q path: Network.getAllByName (API 23+) binds the query to
+        // the physical network's own DNS servers; below that we fall
+        // back to the platform resolver.
+        private fun lookupWithNetworkApi(
+            ctx: ExchangeContext, network: String, domain: String) {
+            val want4 = !network.endsWith("6")
+            val want6 = !network.endsWith("4")
+            val addresses = try {
+                val net = currentPhysicalNetwork()
+                val all = if (net != null &&
+                    Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                    net.getAllByName(domain)
+                } else {
+                    java.net.InetAddress.getAllByName(domain)
+                }
+                all.filter { a ->
+                    val is4 = a is java.net.Inet4Address
+                    (is4 && want4) || (!is4 && want6)
+                }
+            } catch (e: java.net.UnknownHostException) {
+                ctx.errorCode(DNS_RC_NXDOMAIN)
+                return
+            }
+            ctx.success(addresses.joinToString("\n") {
+                it.hostAddress ?: ""
+            })
+        }
+    }
+
+    override fun localDNSTransport(): LocalDNSTransport = localDnsResolver
     override fun readWIFIState(): WIFIState? = null
     override fun tailscaleHostname(): String = ""
     override fun readSystemSSHHostKey(): String = ""
