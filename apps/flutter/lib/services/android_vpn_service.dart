@@ -74,7 +74,8 @@ class AndroidVpnService implements VpnService {
       // 2) Generate the TUN-mode config via the Rust core.
       final configJson = await HashVpnCore.generateConfig(
         jsonEncode(node.toJson()),
-        overridesJson: jsonEncode({'mode': 'tun'}),
+        overridesJson: jsonEncode(
+            {'mode': 'tun', 'log_level': 'debug'}),
       );
       // 3) Hand off to the Kotlin service.
       await _method.invokeMethod('connect', {'config': configJson});

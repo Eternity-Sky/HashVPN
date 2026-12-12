@@ -161,7 +161,7 @@ class HashVpnVpnService :
         opts.workingPath = getExternalFilesDir(null)?.path ?: filesDir.path
         opts.tempPath = cacheDir.path
         opts.logMaxLines = 3000
-        opts.debug = false
+        opts.debug = true
         Libbox.setup(opts)
     }
 
@@ -175,6 +175,7 @@ class HashVpnVpnService :
         try {
             val options = CommandClientOptions()
             options.addCommand(Libbox.CommandStatus)
+            options.addCommand(Libbox.CommandLog)
             options.statusInterval = 1_000_000_000 // 1s in ns
             val client = CommandClient(StatsHandler(), options)
             client.connect()
@@ -192,7 +193,9 @@ class HashVpnVpnService :
     override fun serviceStop() { stopVpn() }
     override fun setSystemProxyEnabled(isEnabled: Boolean) {}
     override fun triggerNativeCrash() {}
-    override fun writeDebugMessage(message: String?) {}
+    override fun writeDebugMessage(message: String?) {
+        message?.let { Log.i(TAG, "[libbox] $it") }
+    }
 
     // ---------- PlatformInterface ----------
 
@@ -242,14 +245,22 @@ class HashVpnVpnService :
                 // excludeRoute (IpPrefix API differs across levels).
             } else {
                 val r4 = options.inet4RouteRange
-                while (r4.hasNext()) {
-                    val r = r4.next()
-                    builder.addRoute(r.address(), r.prefix())
+                if (r4.hasNext()) {
+                    while (r4.hasNext()) {
+                        val r = r4.next()
+                        builder.addRoute(r.address(), r.prefix())
+                    }
+                } else {
+                    builder.addRoute("0.0.0.0", 0)
                 }
                 val r6 = options.inet6RouteRange
-                while (r6.hasNext()) {
-                    val r = r6.next()
-                    builder.addRoute(r.address(), r.prefix())
+                if (r6.hasNext()) {
+                    while (r6.hasNext()) {
+                        val r = r6.next()
+                        builder.addRoute(r.address(), r.prefix())
+                    }
+                } else {
+                    builder.addRoute("::", 0)
                 }
             }
         }
@@ -286,9 +297,13 @@ class HashVpnVpnService :
             val iface = lp.interfaceName ?: continue
             props[iface] = lp to cm.getNetworkCapabilities(net)
         }
+        // Exclude our own tun interface — if libbox sees it in the
+        // interface list, auto_detect_interface can pick it as the
+        // outbound path and loop all traffic back into the tunnel.
         val nifaces = try {
             java.util.Collections.list(
                 java.net.NetworkInterface.getNetworkInterfaces())
+                .filter { !it.name.startsWith("tun") }
         } catch (e: Throwable) {
             Log.w(TAG, "interface enum failed", e)
             emptyList()
@@ -418,12 +433,20 @@ class HashVpnVpnService :
         }
 
         override fun clearLogs() {}
+        override fun writeLogs(messageList: LogIterator?) {
+            // sing-box engine logs → logcat (TAG HashVpnVpn) so a dead
+            // tunnel can be diagnosed with `adb logcat -s HashVpnVpn`.
+            messageList ?: return
+            while (messageList.hasNext()) {
+                val e = messageList.next()
+                Log.i(TAG, "[sing-box] ${e.message}")
+            }
+        }
         override fun initializeClashMode(modeList: StringIterator?, currentMode: String?) {}
         override fun setDefaultLogLevel(level: Int) {}
         override fun updateClashMode(newMode: String?) {}
         override fun writeConnectionEvents(events: ConnectionEvents?) {}
         override fun writeGroups(message: OutboundGroupIterator?) {}
-        override fun writeLogs(messageList: LogIterator?) {}
         override fun writeOutbounds(message: OutboundGroupItemIterator?) {}
     }
 }
