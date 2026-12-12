@@ -201,6 +201,11 @@ class FfiVpnService implements VpnService {
   @override
   void dispose() {
     _statsTimer?.cancel();
+    // App exit without an explicit disconnect (window close, kill)
+    // must still restore the system proxy — best effort, the Rust
+    // marker-file heal covers hard kills on next launch.
+    unawaited(HashVpnCore.disconnect()
+        .catchError((_) => <String, dynamic>{}));
     _events.close();
   }
 }

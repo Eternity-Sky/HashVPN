@@ -11,8 +11,8 @@ import 'package:window_manager/window_manager.dart';
 /// - 退出 runs [beforeExit] (disconnect → restore system proxy) and
 ///   then quits the process.
 ///
-/// Requires app_icon.ico next to the exe; without it tray mode stays
-/// off so dev builds behave normally.
+/// Requires assets/app_icon.ico bundled via pubspec; init failures are
+/// logged and leave the app in normal windowed mode.
 class TrayService with TrayListener, WindowListener {
   TrayService._();
   static final TrayService instance = TrayService._();
@@ -25,26 +25,35 @@ class TrayService with TrayListener, WindowListener {
 
   static Future<void> init() async {
     if (!Platform.isWindows || _active) return;
+    // tray_manager resolves iconPath under <exe>/data/flutter_assets/,
+    // so the icon must be a bundled Flutter asset.
     try {
-      final dir = File(Platform.resolvedExecutable).parent;
-      final iconPath = '${dir.path}\\app_icon.ico';
-      if (!File(iconPath).existsSync()) return;
-
-      await windowManager.ensureInitialized();
-      await windowManager.setPreventClose(true);
-      windowManager.addListener(instance);
-
-      await trayManager.setIcon(iconPath);
+      await trayManager.setIcon('assets/app_icon.ico');
       await trayManager.setToolTip('HashVPN');
       await trayManager.setContextMenu(Menu(items: [
         MenuItem(key: 'show', label: '显示主窗口'),
         MenuItem(key: 'exit', label: '退出'),
       ]));
       trayManager.addListener(instance);
+
+      await windowManager.ensureInitialized();
+      await windowManager.setPreventClose(true);
+      windowManager.addListener(instance);
       _active = true;
-    } catch (_) {
-      // Tray is best-effort — never block app startup.
+    } catch (e) {
+      _log('tray init failed: $e');
+      // Best-effort: never block app startup. preventClose is only
+      // set after the tray icon succeeded, so a failure can't strand
+      // the window in the tray with no icon.
     }
+  }
+
+  static void _log(String msg) {
+    try {
+      final f = File('${File(Platform.resolvedExecutable).parent.path}'
+          '\\tray_debug.log');
+      f.writeAsStringSync('$msg\n', mode: FileMode.append);
+    } catch (_) {}
   }
 
   Future<void> _show() async {

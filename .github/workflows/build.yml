@@ -219,8 +219,9 @@ jobs:
           VER="0.1.${{ github.run_number }}"
           CODE="${{ github.run_number }}"
           TAG="v$VER"
-          # Canonical GitHub release URLs — the app tries gh-proxy style
-          # mirrors itself and falls back to direct, so links stay fast.
+          # Canonical download URLs are served by our own Worker
+          # (Cloudflare KV) — no GitHub/gh-proxy in the hot path.
+          DL="https://123.s5a.cc.cd"
           REL="https://github.com/Eternity-Sky/HashVPN/releases/download/$TAG"
           echo "APP_VERSION=$VER" >> "$GITHUB_ENV"
           cat > site/version.json <<EOF
@@ -228,8 +229,8 @@ jobs:
             "version": "$VER",
             "version_code": ${CODE:-0},
             "notes": "GitHub Actions build",
-            "windows_url": "$REL/hashvpn-windows-x64.zip",
-            "android_url": "$REL/hashvpn-android.apk"
+            "windows_url": "$DL/dl/windows",
+            "android_url": "$DL/dl/android"
           }
           EOF
 
@@ -250,13 +251,31 @@ jobs:
           <body>
             <h1>HashVPN</h1>
             <p class="muted">Latest build artifacts. The app checks <code>version.json</code> for updates and downloads via mirror fallback.</p>
-            <p><a class="btn" href="$REL/hashvpn-windows-x64.zip">Windows x64 (.zip)</a></p>
-            <p><a class="btn" href="$REL/hashvpn-android.apk">Android (.apk)</a></p>
+            <p><a class="btn" href="$DL/dl/windows">Windows x64 (.zip)</a></p>
+            <p><a class="btn" href="$DL/dl/android">Android (.apk)</a></p>
             <p class="muted">version.json: <a href="version.json">view</a> · <a href="https://github.com/Eternity-Sky/HashVPN/releases">releases</a></p>
           </body>
           </html>
           EOF
           cat site/version.json
+      - name: Publish release files to Worker (KV)
+        env:
+          ADMIN_KEY: ${{ secrets.HASHVPN_ADMIN_KEY }}
+        run: |
+          set -e
+          DL="https://123.s5a.cc.cd"
+          AUTH="Authorization: Bearer $ADMIN_KEY"
+          # Binaries first — version.json must only point at live files.
+          curl -fsS --retry 3 -X PUT "$DL/api/admin/files/windows" \
+            -H "$AUTH" -H "x-file-name: hashvpn-windows-x64.zip" \
+            --data-binary @site/downloads/hashvpn-windows-x64.zip
+          curl -fsS --retry 3 -X PUT "$DL/api/admin/files/android" \
+            -H "$AUTH" -H "x-file-name: hashvpn-android.apk" \
+            --data-binary @site/downloads/hashvpn-android.apk
+          curl -fsS --retry 3 -X PUT "$DL/api/admin/version" \
+            -H "$AUTH" -H "content-type: application/json" \
+            --data-binary @site/version.json
+          echo "published to $DL"
       - name: Publish GitHub Release
         uses: softprops/action-gh-release@v2
         with:

@@ -9,13 +9,12 @@ class UpdateService {
   UpdateService({List<String>? endpoints})
       : endpoints = endpoints ?? _defaultEndpoints;
 
-  /// GitHub Pages is fastest where reachable, but github.io DNS is
-  /// polluted in some regions — fall back to the release asset behind
-  /// gh-proxy, then github.com directly.
+  /// Our own Cloudflare Worker serves version.json + the binaries —
+  /// fastest and no GitHub dependency. GitHub Pages/Releases stay as
+  /// fallbacks for when the worker domain is unreachable.
   static const _defaultEndpoints = [
+    'https://123.s5a.cc.cd/version.json',
     'https://eternity-sky.github.io/HashVPN/version.json',
-    'https://gh-proxy.com/https://github.com/Eternity-Sky/HashVPN'
-        '/releases/latest/download/version.json',
     'https://github.com/Eternity-Sky/HashVPN/releases/latest/download'
         '/version.json',
   ];

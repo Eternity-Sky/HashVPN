@@ -51,7 +51,8 @@ class _SettingsPageState extends State<SettingsPage> {
   bool _downloading = false;
 
   /// gh-proxy style mirrors, tried in order — first reachable wins.
-  /// '' = GitHub Releases direct.
+  /// '' = GitHub Releases direct. Only applied to github.com URLs;
+  /// our own worker already serves /dl/* directly.
   static const _mirrors = [
     'https://gh-proxy.com/',
     'https://ghfast.top/',
@@ -60,6 +61,7 @@ class _SettingsPageState extends State<SettingsPage> {
   ];
 
   List<String> _downloadCandidates(String canonical) {
+    if (!canonical.contains('github.com')) return [canonical];
     final urls = <String>[];
     for (final m in _mirrors) {
       urls.add(m.isEmpty ? canonical : '$m$canonical');
@@ -228,10 +230,10 @@ class _SettingsPageState extends State<SettingsPage> {
                   ),
               ],
             ),
-            actions: [
+            actions: const [
               TextButton(
-                onPressed: () {},
-                child: const Text('请稍候'),
+                onPressed: null,
+                child: Text('下载中，请稍候'),
               ),
             ],
           );
@@ -359,7 +361,7 @@ class _SettingsPageState extends State<SettingsPage> {
                     'HashVPN 是一款付费 VPN 客户端，基于 sing-box 内核。\n\n'
                     '· 本项目为付费软件，请通过开发者渠道获取授权。\n'
                     '· 连接时会请求 VPN 权限用于接管设备流量，可随时断开。\n'
-                    '· 更新通过 GitHub Releases 检测并在应用内下载安装。\n'
+                    '· 更新通过官方服务器检测并在应用内下载安装。\n'
                     '· 节点来自内置订阅，可在本页手动更新节点。\n'
                     '· 请遵守所在地法律法规，仅限个人合法用途。\n\n'
                     '开发者：Bilibili/小红书 Ha哈希sh\n'
@@ -394,7 +396,7 @@ class _SettingsPageState extends State<SettingsPage> {
                   )
                 : const Icon(Icons.system_update_alt_rounded, size: 20),
             title: const Text('检查更新'),
-            subtitle: const Text('通过 GitHub Pages / Releases'),
+            subtitle: const Text('通过官方服务器'),
             enabled: !_checkingUpdate,
             onTap: _checkForUpdates,
           ),

@@ -198,6 +198,8 @@ fn with_manager<F, T>(f: F) -> std::result::Result<T, *mut c_char>
 where
     F: FnOnce(&SingBoxManager) -> hashvpn_core::Result<T>,
 {
+    #[cfg(windows)]
+    heal_system_proxy();
     let mut slot = MANAGER.lock().unwrap();
     if slot.is_none() {
         match SingBoxManager::new() {
@@ -516,6 +518,50 @@ const BYPASS_RULE: &str = "localhost;127.*;10.*;172.16.*;172.17.*;172.18.*;172.1
 // UI. The registry values alone are picked up by Firefox/Chrome/Edge
 // on their next connection attempt.
 
+// Marker file next to the exe recording the exact ProxyServer value we
+// set. If the app is killed before disconnect, the next launch sees the
+// marker + matching registry value and restores the proxy — but ONLY
+// when the value still matches, so other apps' proxies are untouched.
+#[cfg(windows)]
+fn proxy_marker_path() -> Option<std::path::PathBuf> {
+    std::env::current_exe()
+        .ok()?
+        .parent()
+        .map(|d| d.join(".hashvpn_proxy"))
+}
+
+#[cfg(windows)]
+fn heal_system_proxy() {
+    use std::sync::atomic::Ordering::SeqCst;
+    if SYS_PROXY_ON.load(SeqCst) {
+        return; // this process owns a live session
+    }
+    let Some(path) = proxy_marker_path() else { return };
+    let Ok(expected) = std::fs::read_to_string(&path) else { return };
+    let expected = expected.trim().to_string();
+    if expected.is_empty() {
+        let _ = std::fs::remove_file(&path);
+        return;
+    }
+    use winreg::enums::HKEY_CURRENT_USER;
+    use winreg::RegKey;
+    let key = match RegKey::predef(HKEY_CURRENT_USER).open_subkey(
+        r"Software\Microsoft\Windows\CurrentVersion\Internet Settings",
+    ) {
+        Ok(k) => k,
+        Err(_) => return,
+    };
+    let enabled: u32 = key.get_value("ProxyEnable").unwrap_or(0);
+    let server: String = key.get_value("ProxyServer").unwrap_or_default();
+    if enabled != 0 && server == expected {
+        let _ = clear_system_proxy();
+    }
+    let _ = std::fs::remove_file(&path);
+}
+
+#[cfg(not(windows))]
+fn heal_system_proxy() {}
+
 #[cfg(windows)]
 fn set_system_proxy(server: &str, bypass: &str) -> Result<(), String> {
     use winreg::enums::HKEY_CURRENT_USER;
@@ -532,6 +578,9 @@ fn set_system_proxy(server: &str, bypass: &str) -> Result<(), String> {
         .map_err(|e| format!("ProxyServer: {}", e))?;
     key.set_value("ProxyOverride", &bypass)
         .map_err(|e| format!("ProxyOverride: {}", e))?;
+    if let Some(p) = proxy_marker_path() {
+        let _ = std::fs::write(&p, server);
+    }
     Ok(())
 }
 
@@ -550,6 +599,9 @@ fn clear_system_proxy() -> Result<(), String> {
         .map_err(|e| format!("ProxyEnable: {}", e))?;
     let _ = key.delete_value("ProxyServer");
     let _ = key.delete_value("ProxyOverride");
+    if let Some(p) = proxy_marker_path() {
+        let _ = std::fs::remove_file(&p);
+    }
     Ok(())
 }
 

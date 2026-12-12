@@ -5,6 +5,13 @@
 //                      created_at, used, disabled }
 //   lic:{CODE}    -> [{ license_id, device, used_at, revoked }]
 //   licid:{UUID}  -> CODE
+//   file:{type}:meta -> { size, chunks, name, updated_at }
+//   file:{type}:{i}  -> 20 MiB chunk i of the release binary
+//   version           -> raw JSON text served at /version.json
+//
+// Release files live in KV (chunked because a value caps at 25 MiB).
+// GET /dl/{windows|android} streams them back with Range support so
+// the app's resume-download works.
 //
 // Semantics:
 //   - duration_sec null = permanent. Expiry is computed at check time
@@ -130,8 +137,137 @@ function authorized(request, env) {
   return env.ADMIN_KEY && h === 'Bearer ' + env.ADMIN_KEY;
 }
 
+const FILE_TYPES = { windows: 'application/zip', android: 'application/vnd.android.package-archive' };
+const FILE_CHUNK = 20 * 1024 * 1024; // 20 MiB, under the 25 MiB KV limit
+
+async function putFile(env, type, request) {
+  const buf = await request.arrayBuffer();
+  const bytes = new Uint8Array(buf);
+  if (bytes.length === 0) return json({ ok: false, error: 'empty' }, 400);
+  const chunks = Math.ceil(bytes.length / FILE_CHUNK);
+  // Remove stale chunks from a previous larger upload.
+  const old = await readJson(env.CODES, `file:${type}:meta`);
+  if (old) {
+    for (let i = chunks; i < old.chunks; i++) {
+      await env.CODES.delete(`file:${type}:${i}`);
+    }
+  }
+  for (let i = 0; i < chunks; i++) {
+    const part = bytes.slice(i * FILE_CHUNK, Math.min((i + 1) * FILE_CHUNK, bytes.length));
+    await env.CODES.put(`file:${type}:${i}`, part.buffer);
+  }
+  await env.CODES.put(`file:${type}:meta`, JSON.stringify({
+    size: bytes.length,
+    chunks,
+    name: request.headers.get('x-file-name') || type,
+    updated_at: Date.now(),
+  }));
+  return json({ ok: true, size: bytes.length, chunks });
+}
+
+async function getFileMeta(env, type) {
+  const meta = await readJson(env.CODES, `file:${type}:meta`);
+  return meta && FILE_TYPES[type] ? meta : null;
+}
+
+async function serveFile(request, env, type) {
+  const meta = await getFileMeta(env, type);
+  if (!meta) return new Response('not found', { status: 404 });
+  const size = meta.size;
+  let start = 0;
+  let end = size - 1;
+  let status = 200;
+  const range = request.headers.get('range');
+  if (range) {
+    const m = /^bytes=(\d*)-(\d*)$/.exec(range.trim());
+    if (m && (m[1] !== '' || m[2] !== '')) {
+      if (m[1] === '') {
+        // suffix range: last N bytes
+        const n = parseInt(m[2]);
+        start = Math.max(0, size - n);
+      } else {
+        start = parseInt(m[1]);
+        end = m[2] === '' ? size - 1 : Math.min(parseInt(m[2]), size - 1);
+      }
+      if (start > end || start >= size) {
+        return new Response(null, {
+          status: 416,
+          headers: { 'content-range': `bytes */${size}` },
+        });
+      }
+      status = 206;
+    }
+  }
+  const firstChunk = Math.floor(start / FILE_CHUNK);
+  const lastChunk = Math.floor(end / FILE_CHUNK);
+  const parts = [];
+  for (let i = firstChunk; i <= lastChunk; i++) {
+    const buf = await env.CODES.get(`file:${type}:${i}`, 'arrayBuffer');
+    if (!buf) return new Response('missing chunk', { status: 500 });
+    parts.push({ off: i * FILE_CHUNK, bytes: new Uint8Array(buf) });
+  }
+  const out = new Uint8Array(end - start + 1);
+  let w = 0;
+  for (const p of parts) {
+    const pStart = Math.max(start, p.off);
+    const pEnd = Math.min(end + 1, p.off + p.bytes.length);
+    if (pStart >= pEnd) continue;
+    out.set(p.bytes.subarray(pStart - p.off, pEnd - p.off), w);
+    w += pEnd - pStart;
+  }
+  const headers = {
+    'content-type': FILE_TYPES[type],
+    'content-length': String(out.length),
+    'accept-ranges': 'bytes',
+    'cache-control': 'public, max-age=300',
+  };
+  if (status === 206) {
+    headers['content-range'] = `bytes ${start}-${end}/${size}`;
+  }
+  return new Response(out, { status, headers });
+}
+
 async function admin(request, env, path) {
   if (!authorized(request, env)) return json({ ok: false, error: 'unauthorized' }, 401);
+
+  // PUT /api/admin/files/{windows|android} — raw body upload.
+  const fm = path.match(/^\/api\/admin\/files\/(windows|android)$/);
+  if (fm) {
+    if (request.method === 'PUT' || request.method === 'POST') {
+      return await putFile(env, fm[1], request);
+    }
+    if (request.method === 'GET') {
+      const meta = await getFileMeta(env, fm[1]);
+      return meta ? json({ ok: true, ...meta }) : json({ ok: false, error: 'not_found' }, 404);
+    }
+    if (request.method === 'DELETE') {
+      const meta = await getFileMeta(env, fm[1]);
+      if (meta) {
+        for (let i = 0; i < meta.chunks; i++) {
+          await env.CODES.delete(`file:${fm[1]}:${i}`);
+        }
+        await env.CODES.delete(`file:${fm[1]}:meta`);
+      }
+      return json({ ok: true });
+    }
+    return json({ ok: false, error: 'method' }, 405);
+  }
+
+  // PUT /api/admin/version — store version.json (raw JSON body).
+  if (path === '/api/admin/version') {
+    if (request.method === 'PUT' || request.method === 'POST') {
+      const text = await request.text();
+      try { JSON.parse(text); } catch { return json({ ok: false, error: 'bad_json' }, 400); }
+      await env.CODES.put('version', text);
+      return json({ ok: true });
+    }
+    if (request.method === 'GET') {
+      const v = await env.CODES.get('version');
+      return v ? new Response(v, { headers: { 'content-type': 'application/json' } })
+               : json({ ok: false, error: 'not_found' }, 404);
+    }
+    return json({ ok: false, error: 'method' }, 405);
+  }
 
   // GET /api/admin/codes
   if (path === '/api/admin/codes' && request.method === 'GET') {
@@ -391,6 +527,21 @@ export default {
       if (path === '/api/health') return json({ ok: true, ts: Date.now() });
       if (path === '/api/redeem' && request.method === 'POST') return await redeem(request, env);
       if (path === '/api/check' && request.method === 'POST') return await check(request, env);
+      // Public update endpoints — same data GitHub Pages used to serve.
+      const dl = path.match(/^\/dl\/(windows|android)$/);
+      if (dl && (request.method === 'GET' || request.method === 'HEAD')) {
+        return await serveFile(request, env, dl[1]);
+      }
+      if ((request.method === 'GET' || request.method === 'HEAD') && path === '/version.json') {
+        const v = await env.CODES.get('version');
+        if (!v) return json({ ok: false, error: 'not_found' }, 404);
+        return new Response(request.method === 'HEAD' ? null : v, {
+          headers: {
+            'content-type': 'application/json; charset=utf-8',
+            'cache-control': 'no-cache',
+          },
+        });
+      }
       if (path.startsWith('/api/admin/')) return await admin(request, env, path);
       if ((request.method === 'GET' || request.method === 'HEAD') &&
           (path === '/' || path === '/admin' || path === '/index.html')) {
