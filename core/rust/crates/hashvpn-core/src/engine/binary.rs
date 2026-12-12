@@ -150,14 +150,24 @@ fn which_singbox() -> Option<PathBuf> {
 
 /// Run `sing-box run -c <config>` as a child process with piped
 /// stdout/stderr. Caller owns the Child.
+///
+/// On Windows, CREATE_NO_WINDOW prevents the console window that a
+/// console-subsystem child would otherwise pop up when the parent
+/// (hashvpn-tun helper / Flutter app) is a GUI-subsystem process.
 pub fn spawn(sb: &SingBox, config_path: &std::path::Path) -> Result<std::process::Child> {
-    Command::new(&sb.path)
-        .args(["run", "-c"])
+    let mut cmd = Command::new(&sb.path);
+    cmd.args(["run", "-c"])
         .arg(config_path)
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::piped())
-        .spawn()
+        .stderr(std::process::Stdio::piped());
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        cmd.creation_flags(CREATE_NO_WINDOW);
+    }
+    cmd.spawn()
         .map_err(|e| CoreError::Engine(format!("spawn sing-box: {}", e)))
 }
 
