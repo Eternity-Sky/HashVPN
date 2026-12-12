@@ -1,9 +1,18 @@
 // HashVPN license worker: redemption codes + admin page, KV-backed.
 //
 // KV layout:
-//   code:{CODE}   -> { duration_sec|null, note, created_at, used }
-//   lic:{CODE}    -> { license_id, device, used_at, expires_at|null, revoked }
+//   code:{CODE}   -> { duration_sec|null, max_uses|null, note,
+//                      created_at, used, disabled }
+//   lic:{CODE}    -> [{ license_id, device, used_at, revoked }]
 //   licid:{UUID}  -> CODE
+//
+// Semantics:
+//   - duration_sec null = permanent. Expiry is computed at check time
+//     as used_at + CURRENT code duration, so admin edits apply to all
+//     licenses of that code immediately.
+//   - max_uses null = unlimited; otherwise caps distinct devices that
+//     can hold a license for the code. Re-redeeming from the same
+//     device returns the existing license without consuming a use.
 
 const CODE_CHARSET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
 
@@ -37,6 +46,10 @@ async function readJson(kv, key) {
   try { return await kv.get(key, 'json'); } catch { return null; }
 }
 
+function expiresAt(lic, rec) {
+  return rec.duration_sec == null ? null : lic.used_at + rec.duration_sec * 1000;
+}
+
 async function redeem(request, env) {
   let body;
   try { body = await request.json(); } catch { return json({ ok: false, error: 'bad_request' }, 400); }
@@ -47,22 +60,29 @@ async function redeem(request, env) {
   if (!rec) return json({ ok: false, error: 'invalid_code' });
   if (rec.disabled) return json({ ok: false, error: 'disabled' });
 
+  const device = String(body.device || '').slice(0, 128);
   const licKey = 'lic:' + code;
-  let lic = await readJson(env.CODES, licKey);
+  let lics = (await readJson(env.CODES, licKey)) || [];
   const now = Date.now();
 
+  // Same device re-redeeming returns its existing license (reinstall
+  // recovery) — does not consume another use.
+  let lic = device ? lics.find((l) => l.device === device) : null;
+
   if (!lic) {
+    if (rec.max_uses != null && lics.length >= rec.max_uses) {
+      return json({ ok: false, error: 'max_uses' });
+    }
     lic = {
       license_id: crypto.randomUUID(),
-      device: String(body.device || '').slice(0, 128),
+      device,
       used_at: now,
-      // duration_sec null = unlimited; otherwise expires duration after redeem.
-      expires_at: rec.duration_sec == null ? null : now + rec.duration_sec * 1000,
       revoked: false,
     };
-    await env.CODES.put(licKey, JSON.stringify(lic));
+    lics.push(lic);
+    await env.CODES.put(licKey, JSON.stringify(lics));
     await env.CODES.put('licid:' + lic.license_id, code);
-    rec.used = true;
+    rec.uses = lics.length;
     await env.CODES.put('code:' + code, JSON.stringify(rec));
   }
 
@@ -70,8 +90,10 @@ async function redeem(request, env) {
   return json({
     ok: true,
     license_id: lic.license_id,
-    expires_at: lic.expires_at,
+    expires_at: expiresAt(lic, rec),
     duration_sec: rec.duration_sec ?? null,
+    uses: lics.length,
+    max_uses: rec.max_uses ?? null,
   });
 }
 
@@ -83,12 +105,15 @@ async function check(request, env) {
 
   const code = await env.CODES.get('licid:' + licId);
   if (!code) return json({ ok: true, active: false, expires_at: null });
-  const lic = await readJson(env.CODES, 'lic:' + code);
-  if (!lic) return json({ ok: true, active: false, expires_at: null });
+  const rec = await readJson(env.CODES, 'code:' + code);
+  const lics = (await readJson(env.CODES, 'lic:' + code)) || [];
+  const lic = lics.find((l) => l.license_id === licId);
+  if (!rec || !lic) return json({ ok: true, active: false, expires_at: null });
 
   const now = Date.now();
-  const active = !lic.revoked && (lic.expires_at == null || lic.expires_at > now);
-  return json({ ok: true, active, expires_at: lic.expires_at, revoked: lic.revoked });
+  const exp = expiresAt(lic, rec);
+  const active = !lic.revoked && !rec.disabled && (exp == null || exp > now);
+  return json({ ok: true, active, expires_at: exp, revoked: lic.revoked });
 }
 
 function authorized(request, env) {
@@ -108,20 +133,22 @@ async function admin(request, env, path) {
       for (const k of list.keys) {
         const code = k.name.slice(5);
         const rec = await readJson(env.CODES, 'code:' + code);
-        const lic = await readJson(env.CODES, 'lic:' + code);
+        const lics = (await readJson(env.CODES, 'lic:' + code)) || [];
         out.push({
           code,
           duration_sec: rec?.duration_sec ?? null,
+          max_uses: rec?.max_uses ?? null,
           note: rec?.note || '',
           created_at: rec?.created_at || 0,
           used: !!rec?.used,
           disabled: !!rec?.disabled,
-          license: lic ? {
-            expires_at: lic.expires_at,
-            revoked: lic.revoked,
-            device: lic.device,
-            used_at: lic.used_at,
-          } : null,
+          uses: lics.length,
+          licenses: lics.map((l) => ({
+            expires_at: expiresAt(l, rec || {}),
+            revoked: l.revoked,
+            device: l.device,
+            used_at: l.used_at,
+          })),
         });
       }
       cursor = list.list_complete ? undefined : list.cursor;
@@ -130,7 +157,8 @@ async function admin(request, env, path) {
     return json({ ok: true, codes: out });
   }
 
-  // POST /api/admin/codes {count, duration_days|null, prefix?, note?}
+  // POST /api/admin/codes {count, duration_days|null, max_uses|null,
+  //                        prefix?, note?}
   if (path === '/api/admin/codes' && request.method === 'POST') {
     let body;
     try { body = await request.json(); } catch { return json({ ok: false, error: 'bad_request' }, 400); }
@@ -142,6 +170,13 @@ async function admin(request, env, path) {
     if (durationSec !== null && (!isFinite(durationSec) || durationSec <= 0)) {
       return json({ ok: false, error: 'bad_duration' }, 400);
     }
+    let maxUses = null;
+    if (body.max_uses !== null && body.max_uses !== undefined && body.max_uses !== '') {
+      maxUses = parseInt(body.max_uses);
+      if (!isFinite(maxUses) || maxUses < 1) {
+        return json({ ok: false, error: 'bad_max_uses' }, 400);
+      }
+    }
     const prefix = norm(body.prefix) || 'HV';
     const note = String(body.note || '').slice(0, 200);
     const codes = [];
@@ -149,14 +184,44 @@ async function admin(request, env, path) {
     for (let i = 0; i < count; i++) {
       const code = genCode(prefix);
       await env.CODES.put('code:' + code, JSON.stringify({
-        duration_sec: durationSec, note, created_at: now, used: false,
+        duration_sec: durationSec, max_uses: maxUses,
+        note, created_at: now, used: false,
       }));
       codes.push(code);
     }
     return json({ ok: true, codes });
   }
 
-  // DELETE /api/admin/codes/{code} or POST .../revoke
+  // POST /api/admin/codes/{code}/config {duration_days?, max_uses?}
+  //   absent field = keep, null = unlimited, number = set
+  const cfg = path.match(/^\/api\/admin\/codes\/([A-Z0-9-]+)\/config$/);
+  if (cfg && request.method === 'POST') {
+    const code = cfg[1];
+    const rec = await readJson(env.CODES, 'code:' + code);
+    if (!rec) return json({ ok: false, error: 'not_found' }, 404);
+    let body;
+    try { body = await request.json(); } catch { return json({ ok: false, error: 'bad_request' }, 400); }
+    if ('duration_days' in body) {
+      const d = body.duration_days;
+      rec.duration_sec = (d === null || d === '')
+        ? null
+        : Math.round(parseFloat(d) * 86400);
+      if (rec.duration_sec !== null && (!isFinite(rec.duration_sec) || rec.duration_sec <= 0)) {
+        return json({ ok: false, error: 'bad_duration' }, 400);
+      }
+    }
+    if ('max_uses' in body) {
+      const m = body.max_uses;
+      rec.max_uses = (m === null || m === '') ? null : parseInt(m);
+      if (rec.max_uses !== null && (!isFinite(rec.max_uses) || rec.max_uses < 1)) {
+        return json({ ok: false, error: 'bad_max_uses' }, 400);
+      }
+    }
+    await env.CODES.put('code:' + code, JSON.stringify(rec));
+    return json({ ok: true, duration_sec: rec.duration_sec, max_uses: rec.max_uses });
+  }
+
+  // DELETE /api/admin/codes/{code} or POST .../revoke|enable
   const m = path.match(/^\/api\/admin\/codes\/([A-Z0-9-]+)(\/(revoke|enable))?$/);
   if (m) {
     const code = m[1];
@@ -166,31 +231,27 @@ async function admin(request, env, path) {
     if (!rec) return json({ ok: false, error: 'not_found' }, 404);
 
     if (request.method === 'DELETE' && !action) {
-      const lic = await readJson(env.CODES, 'lic:' + code);
+      const lics = (await readJson(env.CODES, 'lic:' + code)) || [];
       await env.CODES.delete(codeKey);
       await env.CODES.delete('lic:' + code);
-      if (lic?.license_id) await env.CODES.delete('licid:' + lic.license_id);
+      for (const l of lics) await env.CODES.delete('licid:' + l.license_id);
       return json({ ok: true });
     }
     if (request.method === 'POST' && action === 'revoke') {
-      const lic = await readJson(env.CODES, 'lic:' + code);
-      if (lic) {
-        lic.revoked = true;
-        await env.CODES.put('lic:' + code, JSON.stringify(lic));
-      } else {
-        rec.disabled = true;
-        await env.CODES.put(codeKey, JSON.stringify(rec));
-      }
+      // Disable the code and revoke every license it issued.
+      rec.disabled = true;
+      await env.CODES.put(codeKey, JSON.stringify(rec));
+      const lics = (await readJson(env.CODES, 'lic:' + code)) || [];
+      for (const l of lics) l.revoked = true;
+      if (lics.length) await env.CODES.put('lic:' + code, JSON.stringify(lics));
       return json({ ok: true });
     }
     if (request.method === 'POST' && action === 'enable') {
       rec.disabled = false;
       await env.CODES.put(codeKey, JSON.stringify(rec));
-      const lic = await readJson(env.CODES, 'lic:' + code);
-      if (lic) {
-        lic.revoked = false;
-        await env.CODES.put('lic:' + code, JSON.stringify(lic));
-      }
+      const lics = (await readJson(env.CODES, 'lic:' + code)) || [];
+      for (const l of lics) l.revoked = false;
+      if (lics.length) await env.CODES.put('lic:' + code, JSON.stringify(lics));
       return json({ ok: true });
     }
   }
@@ -203,13 +264,14 @@ const ADMIN_HTML = `<!doctype html>
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>HashVPN 兑换码管理</title>
 <style>
-body{font-family:system-ui,sans-serif;max-width:960px;margin:2rem auto;padding:0 1rem;color:#222}
-h1{font-size:1.4rem}table{width:100%;border-collapse:collapse;font-size:.9rem}
+body{font-family:system-ui,sans-serif;max-width:1100px;margin:2rem auto;padding:0 1rem;color:#222}
+h1{font-size:1.4rem}table{width:100%;border-collapse:collapse;font-size:.85rem}
 td,th{border-bottom:1px solid #ddd;padding:.4rem .5rem;text-align:left}
-input,select,button{padding:.4rem .6rem;margin:.15rem;font-size:.9rem}
+input,select,button{padding:.35rem .55rem;margin:.15rem;font-size:.85rem}
 button{cursor:pointer}.ok{color:#16a34a}.bad{color:#dc2626}.mut{color:#888}
 .row{display:flex;gap:.5rem;flex-wrap:wrap;align-items:center;margin:.8rem 0}
 code{background:#f4f4f4;padding:.1rem .35rem;border-radius:4px}
+small{color:#888}
 </style></head><body>
 <h1>HashVPN 兑换码管理</h1>
 <div id="login" class="row">
@@ -221,13 +283,14 @@ code{background:#f4f4f4;padding:.1rem .35rem;border-radius:4px}
     <input id="count" type="number" value="1" min="1" max="500" style="width:70px"> 个
     <input id="days" type="number" step="0.01" placeholder="天数(空=永久)" style="width:130px">
     <label><input id="unlim" type="checkbox"> 永久</label>
+    <input id="maxuses" type="number" min="1" placeholder="次数上限(空=不限)" style="width:140px">
     <input id="prefix" value="HV" style="width:60px">
     <input id="note" placeholder="备注(可选)" style="width:160px">
     <button onclick="create()">生成兑换码</button>
   </div>
   <div id="newCodes"></div>
   <table><thead><tr>
-    <th>兑换码</th><th>时长</th><th>状态</th><th>到期时间</th><th>备注</th><th></th>
+    <th>兑换码</th><th>时长</th><th>次数</th><th>状态</th><th>最近到期</th><th>备注</th><th></th>
   </tr></thead><tbody id="tb"></tbody></table>
 </div>
 <script>
@@ -242,37 +305,64 @@ async function api(path, opt){
 function saveKey(){ KEY=$('key').value.trim(); localStorage.setItem('hk',KEY); load(); }
 function fmtDur(s){ if(s==null) return '永久'; if(s%86400===0) return (s/86400)+'天'; if(s%3600===0) return (s/3600)+'小时'; return (s/60)+'分钟'; }
 function fmtTs(ms){ return ms? new Date(ms).toLocaleString() : '-'; }
+function statusOf(c){
+  if(c.disabled) return '<span class="bad">已禁用</span>';
+  if(c.uses===0) return '<span class="ok">未使用</span>';
+  const live = c.licenses.filter(l=>!l.revoked && (!l.expires_at || l.expires_at>Date.now()));
+  if(live.length===0) return '<span class="mut">已用完/过期</span>';
+  return '<span class="ok">使用中 '+live.length+'/'+c.uses+'</span>';
+}
 async function load(){
   try{
     const d = await api('/api/admin/codes', {headers: headers()});
     $('login').style.display='none'; $('app').style.display='block';
     const tb = $('tb'); tb.innerHTML='';
     for(const c of d.codes){
+      const exps = c.licenses.map(l=>l.expires_at).filter(x=>x);
+      const nextExp = exps.length? Math.min(...exps) : null;
       const tr = document.createElement('tr');
-      const lic = c.license;
-      const status = lic ? (lic.revoked?'<span class="bad">已吊销</span>':(lic.expires_at&&lic.expires_at<Date.now()?'<span class="bad">已过期</span>':'<span class="ok">使用中</span>'))
-                         : (c.used?'<span class="mut">已兑换</span>':(c.disabled?'<span class="bad">已禁用</span>':'<span class="ok">未使用</span>'));
-      tr.innerHTML = '<td><code>'+c.code+'</code></td><td>'+fmtDur(c.duration_sec)+'</td><td>'+status+'</td><td>'+fmtTs(lic&&lic.expires_at)+'</td><td>'+ (c.note||'') +'</td>';
+      tr.innerHTML = '<td><code>'+c.code+'</code><br><small>'+c.licenses.map(l=>l.device||'?').join(', ')+'</small></td>'
+        + '<td>'+fmtDur(c.duration_sec)+'</td>'
+        + '<td>'+(c.max_uses==null?'不限':c.max_uses)+' <small>('+c.uses+')</small></td>'
+        + '<td>'+statusOf(c)+'</td>'
+        + '<td>'+fmtTs(nextExp)+'</td>'
+        + '<td>'+(c.note||'')+'</td>';
       const td = document.createElement('td');
-      const b1 = document.createElement('button');
-      b1.textContent = lic&&lic.revoked ? '恢复' : '吊销';
-      b1.onclick = () => act(c.code, lic&&lic.revoked?'enable':'revoke');
-      const b2 = document.createElement('button'); b2.textContent='删除'; b2.onclick=()=>del(c.code);
-      td.append(b1,' ',b2); tr.appendChild(td); tb.appendChild(tr);
+      const mk = (label, fn) => { const b=document.createElement('button'); b.textContent=label; b.onclick=fn; td.append(b,' '); };
+      mk('改时长', ()=>editDur(c));
+      mk('改次数', ()=>editUses(c));
+      mk(c.disabled?'启用':'吊销', ()=>act(c.code, c.disabled?'enable':'revoke'));
+      mk('删除', ()=>del(c.code));
+      tr.appendChild(td); tb.appendChild(tr);
     }
   }catch(e){ $('loginMsg').textContent = e.message==='unauthorized'?'密钥错误':'加载失败'; }
+}
+async function editDur(c){
+  const v = prompt('新时长（天数，小数可；留空=永久；取消=不改）\\n当前：'+fmtDur(c.duration_sec), '');
+  if(v===null) return;
+  await api('/api/admin/codes/'+c.code+'/config', {method:'POST', headers:headers(),
+    body: JSON.stringify({duration_days: v===''?null:parseFloat(v)})});
+  load();
+}
+async function editUses(c){
+  const v = prompt('最大使用次数（留空=不限；取消=不改）\\n当前：'+(c.max_uses==null?'不限':c.max_uses), '');
+  if(v===null) return;
+  await api('/api/admin/codes/'+c.code+'/config', {method:'POST', headers:headers(),
+    body: JSON.stringify({max_uses: v===''?null:parseInt(v)})});
+  load();
 }
 async function act(code, action){
   await api('/api/admin/codes/'+code+'/'+action, {method:'POST', headers:headers()}); load();
 }
 async function del(code){
-  if(!confirm('删除兑换码 '+code+'？已兑换的授权也会失效。')) return;
+  if(!confirm('删除兑换码 '+code+'？所有已兑换授权也会失效。')) return;
   await api('/api/admin/codes/'+code, {method:'DELETE', headers:headers()}); load();
 }
 async function create(){
   const days = $('unlim').checked ? null : ($('days').value===''?null:parseFloat($('days').value));
+  const mu = $('maxuses').value===''?null:parseInt($('maxuses').value);
   const d = await api('/api/admin/codes', {method:'POST', headers:headers(),
-    body: JSON.stringify({count:parseInt($('count').value)||1, duration_days:days, prefix:$('prefix').value||'HV', note:$('note').value})});
+    body: JSON.stringify({count:parseInt($('count').value)||1, duration_days:days, max_uses:mu, prefix:$('prefix').value||'HV', note:$('note').value})});
   $('newCodes').innerHTML = '<div class="row"><b>新生成：</b> '+ d.codes.map(c=>'<code>'+c+'</code>').join(' ') +'</div>';
   load();
 }

@@ -1,6 +1,9 @@
 import 'dart:async';
+import 'dart:io';
+import 'dart:math';
 
 import 'package:flutter/foundation.dart';
+import 'package:flutter/services.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import '../services/license_service.dart';
@@ -33,6 +36,7 @@ class LicenseController extends ChangeNotifier {
   static const _kId = 'lic_id';
   static const _kExp = 'lic_exp'; // ms epoch, -1 = unlimited
   static const _kLastOk = 'lic_last_ok';
+  static const _kDevice = 'lic_device';
 
   /// Revalidate every hour while the app runs.
   static const _checkInterval = Duration(hours: 1);
@@ -45,6 +49,7 @@ class LicenseController extends ChangeNotifier {
   String? _lockReason;
   String? _code;
   String? _licenseId;
+  String? _deviceId;
   int _expiresAt = -1;
   DateTime? _lastOkCheck;
   Timer? _timer;
@@ -59,7 +64,44 @@ class LicenseController extends ChangeNotifier {
 
   bool get isActive => _phase == LicensePhase.active;
 
+  /// Stable per-device identifier used for license de-dup: re-redeeming
+  /// the same code on the same device returns the existing license
+  /// instead of consuming another use.
+  Future<String> _loadDeviceId() async {
+    if (Platform.isAndroid) {
+      try {
+        final id = await const MethodChannel('hashvpn/vpn')
+            .invokeMethod<String>('deviceId');
+        if (id != null && id.isNotEmpty) return 'a:$id';
+      } catch (_) {}
+    }
+    if (Platform.isWindows) {
+      try {
+        final r = await Process.run('reg', [
+          'query',
+          r'HKLM\SOFTWARE\Microsoft\Cryptography',
+          '/v',
+          'MachineGuid',
+        ]);
+        final m = RegExp(r'MachineGuid\s+REG_SZ\s+(\S+)')
+            .firstMatch('${r.stdout}');
+        if (m != null) return 'w:${m.group(1)}';
+      } catch (_) {}
+    }
+    final prefs = await SharedPreferences.getInstance();
+    var id = prefs.getString(_kDevice);
+    if (id == null) {
+      final rng = Random.secure();
+      id = List.generate(16, (_) => rng.nextInt(256))
+          .map((b) => b.toRadixString(16).padLeft(2, '0'))
+          .join();
+      await prefs.setString(_kDevice, id);
+    }
+    return id;
+  }
+
   Future<void> init() async {
+    _deviceId = await _loadDeviceId();
     final prefs = await SharedPreferences.getInstance();
     _code = prefs.getString(_kCode);
     _licenseId = prefs.getString(_kId);
@@ -78,7 +120,7 @@ class LicenseController extends ChangeNotifier {
 
   /// Redeem [code]; throws [LicenseException] with a server error code.
   Future<void> activate(String code) async {
-    final res = await _service.redeem(code.trim(), device: 'hashvpn-app');
+    final res = await _service.redeem(code.trim(), device: _deviceId ?? '');
     if (!res.ok || res.licenseId == null) {
       throw LicenseException(res.error ?? 'invalid');
     }

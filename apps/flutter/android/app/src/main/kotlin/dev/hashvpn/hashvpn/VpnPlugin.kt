@@ -152,6 +152,12 @@ class VpnPlugin :
                 }
             }
             "isRunning" -> result.success(HashVpnVpnService.running)
+            "deviceId" -> result.success(
+                android.provider.Settings.Secure.getString(
+                    ctx.contentResolver,
+                    android.provider.Settings.Secure.ANDROID_ID,
+                )
+            )
             "installApk" -> {
                 val path = call.argument<String>("path")
                 if (path.isNullOrEmpty()) {

@@ -21,6 +21,7 @@ class _ActivationPageState extends State<ActivationPage> {
   String _errorText(String code) => switch (code) {
         'invalid_code' => '兑换码无效',
         'disabled' || 'revoked' => '该兑换码已被禁用',
+        'max_uses' => '该兑换码使用次数已达上限',
         'network' => '网络错误，请检查连接后重试',
         _ => '激活失败，请稍后重试',
       };
