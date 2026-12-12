@@ -1,5 +1,6 @@
 ﻿import 'dart:io';
 
+import 'package:device_info_plus/device_info_plus.dart';
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 
@@ -116,18 +117,37 @@ class _SettingsPageState extends State<SettingsPage> {
     );
   }
 
+  /// Picks the APK matching the device ABI — per-ABI builds are ~65MB
+  /// vs ~200MB universal. Falls back to androidUrl when the server
+  /// doesn't provide per-ABI links.
+  static Future<String?> _pickAndroidUrl(UpdateInfo info) async {
+    try {
+      final android = await DeviceInfoPlugin().androidInfo;
+      final perAbi = switch (android.supportedAbis.firstOrNull) {
+        'arm64-v8a' => info.androidArm64Url,
+        'armeabi-v7a' => info.androidArmeabiV7aUrl,
+        'x86_64' => info.androidX86_64Url,
+        _ => null,
+      };
+      return perAbi ?? info.androidUrl;
+    } catch (_) {
+      return info.androidUrl;
+    }
+  }
+
   /// Downloads the update package inside the app (mirror fallback),
   /// then hands it to the platform installer — no browser involved.
   Future<void> _downloadAndInstall(UpdateInfo info) async {
+    final messenger = ScaffoldMessenger.of(context);
     final canonical = Platform.isAndroid
-        ? (info.androidUrl ?? info.windowsUrl)
+        ? (await _pickAndroidUrl(info) ?? info.windowsUrl)
         : (info.windowsUrl ?? info.androidUrl);
+    if (!mounted) return;
     if (canonical == null) {
-      ScaffoldMessenger.of(context).showSnackBar(
+      messenger.showSnackBar(
           const SnackBar(content: Text('服务器未提供下载地址')));
       return;
     }
-    final messenger = ScaffoldMessenger.of(context);
     setState(() => _downloading = true);
 
     var received = 0;
@@ -143,7 +163,7 @@ class _SettingsPageState extends State<SettingsPage> {
             try {
               final dir = await Directory.systemTemp
                   .createTemp('hashvpn-update');
-              final isApk = canonical.contains('.apk');
+              final isApk = Platform.isAndroid;
               final dest =
                   '${dir.path}${Platform.pathSeparator}hashvpn'
                   '${isApk ? '.apk' : '.zip'}';

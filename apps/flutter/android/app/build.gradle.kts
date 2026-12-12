@@ -40,6 +40,22 @@ android {
         targetSdk = flutter.targetSdkVersion
         versionCode = flutter.versionCode
         versionName = flutter.versionName
+        // Only ship ABIs we actually support — libbox.aar carries x86
+        // (32-bit) too, which would bloat every APK for nothing.
+        ndk {
+            abiFilters += setOf("arm64-v8a", "armeabi-v7a", "x86_64")
+        }
+    }
+
+    // Per-ABI splits: a universal APK is ~200MB (sing-box/libbox .so
+    // per ABI), each split is ~65MB and the app picks the right one.
+    splits {
+        abi {
+            isEnable = true
+            reset()
+            include("arm64-v8a", "armeabi-v7a", "x86_64")
+            isUniversalApk = true // kept only as legacy update fallback
+        }
     }
 
     signingConfigs {

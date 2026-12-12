@@ -139,8 +139,20 @@ function authorized(request, env) {
   return env.ADMIN_KEY && h === 'Bearer ' + env.ADMIN_KEY;
 }
 
-const FILE_TYPES = { windows: 'application/zip', android: 'application/vnd.android.package-archive' };
-const FILE_CHUNK = 20 * 1024 * 1024; // 20 MiB, under the 25 MiB KV limit
+// File types: windows zip + android APKs split per ABI (a universal
+// APK is ~200MB — too big for one KV assembly inside a Worker).
+const FILE_TYPE_RE = '(windows|android(?:-(?:arm64-v8a|armeabi-v7a|x86_64))?)';
+const FILE_RE = new RegExp(`^${FILE_TYPE_RE}$`);
+// 8 MiB — same size CI uses for staged upload parts, so finalize can
+// store each part as a file chunk directly with ~zero extra memory.
+const FILE_CHUNK = 8 * 1024 * 1024;
+const LEGACY_CHUNK = 20 * 1024 * 1024; // files stored before the change
+
+function fileContentType(type) {
+  if (type === 'windows') return 'application/zip';
+  if (type.startsWith('android')) return 'application/vnd.android.package-archive';
+  return 'application/octet-stream';
+}
 
 async function storeFile(env, type, bytes, name) {
   const chunks = Math.ceil(bytes.length / FILE_CHUNK);
@@ -158,6 +170,7 @@ async function storeFile(env, type, bytes, name) {
   await env.CODES.put(`file:${type}:meta`, JSON.stringify({
     size: bytes.length,
     chunks,
+    chunk_size: FILE_CHUNK,
     name: name || type,
     updated_at: Date.now(),
   }));
@@ -176,41 +189,59 @@ async function putFile(env, type, request) {
 // parts 0..N-1 in order, stores the file, and deletes the staging keys.
 async function putFilePart(env, type, index, request) {
   const buf = await request.arrayBuffer();
-  if (buf.byteLength === 0 || buf.byteLength > 16 * 1024 * 1024) {
+  if (buf.byteLength === 0 || buf.byteLength > FILE_CHUNK) {
     return json({ ok: false, error: 'bad_part_size' }, 400);
   }
   await env.CODES.put(`file:${type}:up:${index}`, buf);
   return json({ ok: true, index, size: buf.byteLength });
 }
 
+// Parts 0..n-2 must be exactly FILE_CHUNK bytes (CI uses `split -b`),
+// the last may be smaller. Each part becomes a file chunk directly —
+// no full-file assembly, so even ~200MB files stay under the Worker
+// memory limit.
 async function finalizeFile(request, env, type) {
   const n = parseInt(new URL(request.url).searchParams.get('n') || '0');
-  if (!n || n > 10000) return json({ ok: false, error: 'bad_n' }, 400);
-  const parts = [];
+  if (!n || n > 100000) return json({ ok: false, error: 'bad_n' }, 400);
+  const name = request.headers.get('x-file-name') || type;
   let total = 0;
   for (let i = 0; i < n; i++) {
     const buf = await env.CODES.get(`file:${type}:up:${i}`, 'arrayBuffer');
     if (!buf) return json({ ok: false, error: `missing_part_${i}` }, 400);
-    parts.push(new Uint8Array(buf));
-    total += buf.byteLength;
+    const last = i === n - 1;
+    if ((!last && buf.byteLength !== FILE_CHUNK) ||
+        (last && (buf.byteLength === 0 || buf.byteLength > FILE_CHUNK))) {
+      return json({ ok: false, error: `bad_part_${i}` }, 400);
+    }
+    // Move the part into place as file chunk i (same ArrayBuffer).
+    await env.CODES.put(`file:${type}:${i}`, buf);
     await env.CODES.delete(`file:${type}:up:${i}`);
+    total += buf.byteLength;
   }
-  const all = new Uint8Array(total);
-  let off = 0;
-  for (const p of parts) { all.set(p, off); off += p.byteLength; }
-  const meta = await storeFile(env, type, all,
-    request.headers.get('x-file-name') || type);
-  return json(meta);
+  // Drop chunks left over from a previous larger upload.
+  const old = await readJson(env.CODES, `file:${type}:meta`);
+  if (old && old.chunks > n) {
+    for (let i = n; i < old.chunks; i++) {
+      await env.CODES.delete(`file:${type}:${i}`);
+    }
+  }
+  await env.CODES.put(`file:${type}:meta`, JSON.stringify({
+    size: total, chunks: n, chunk_size: FILE_CHUNK,
+    name, updated_at: Date.now(),
+  }));
+  return json({ ok: true, size: total, chunks: n });
 }
 
 async function getFileMeta(env, type) {
+  if (!FILE_RE.test(type)) return null;
   const meta = await readJson(env.CODES, `file:${type}:meta`);
-  return meta && FILE_TYPES[type] ? meta : null;
+  return meta || null;
 }
 
 async function serveFile(request, env, type) {
   const meta = await getFileMeta(env, type);
   if (!meta) return new Response('not found', { status: 404 });
+  const chunkSize = meta.chunk_size || LEGACY_CHUNK;
   const size = meta.size;
   let start = 0;
   let end = size - 1;
@@ -236,13 +267,13 @@ async function serveFile(request, env, type) {
       status = 206;
     }
   }
-  const firstChunk = Math.floor(start / FILE_CHUNK);
-  const lastChunk = Math.floor(end / FILE_CHUNK);
+  const firstChunk = Math.floor(start / chunkSize);
+  const lastChunk = Math.floor(end / chunkSize);
   const parts = [];
   for (let i = firstChunk; i <= lastChunk; i++) {
     const buf = await env.CODES.get(`file:${type}:${i}`, 'arrayBuffer');
     if (!buf) return new Response('missing chunk', { status: 500 });
-    parts.push({ off: i * FILE_CHUNK, bytes: new Uint8Array(buf) });
+    parts.push({ off: i * chunkSize, bytes: new Uint8Array(buf) });
   }
   const out = new Uint8Array(end - start + 1);
   let w = 0;
@@ -254,7 +285,7 @@ async function serveFile(request, env, type) {
     w += pEnd - pStart;
   }
   const headers = {
-    'content-type': FILE_TYPES[type],
+    'content-type': fileContentType(type),
     'content-length': String(out.length),
     'accept-ranges': 'bytes',
     'cache-control': 'public, max-age=300',
@@ -270,21 +301,21 @@ async function admin(request, env, path) {
 
   // PUT /api/admin/files/{windows|android}/part/{i} — staged upload
   // chunk (raw body ≤16 MiB), assembled by .../finalize?n=N.
-  const pm = path.match(/^\/api\/admin\/files\/(windows|android)\/part\/(\d+)$/);
+  const pm = path.match(new RegExp('^/api/admin/files/' + FILE_TYPE_RE + '/part/(\\d+)$'));
   if (pm) {
     if (request.method === 'PUT' || request.method === 'POST') {
       return await putFilePart(env, pm[1], parseInt(pm[2]), request);
     }
     return json({ ok: false, error: 'method' }, 405);
   }
-  const fz = path.match(/^\/api\/admin\/files\/(windows|android)\/finalize$/);
+  const fz = path.match(new RegExp('^/api/admin/files/' + FILE_TYPE_RE + '/finalize$'));
   if (fz) {
     if (request.method === 'POST') return await finalizeFile(request, env, fz[1]);
     return json({ ok: false, error: 'method' }, 405);
   }
 
   // PUT /api/admin/files/{windows|android} — raw body upload (small files).
-  const fm = path.match(/^\/api\/admin\/files\/(windows|android)$/);
+  const fm = path.match(new RegExp('^/api/admin/files/' + FILE_TYPE_RE + '$'));
   if (fm) {
     if (request.method === 'PUT' || request.method === 'POST') {
       return await putFile(env, fm[1], request);
@@ -588,7 +619,7 @@ export default {
       if (path === '/api/redeem' && request.method === 'POST') return await redeem(request, env);
       if (path === '/api/check' && request.method === 'POST') return await check(request, env);
       // Public update endpoints — same data GitHub Pages used to serve.
-      const dl = path.match(/^\/dl\/(windows|android)$/);
+      const dl = path.match(new RegExp('^/dl/' + FILE_TYPE_RE + '$'));
       if (dl && (request.method === 'GET' || request.method === 'HEAD')) {
         return await serveFile(request, env, dl[1]);
       }

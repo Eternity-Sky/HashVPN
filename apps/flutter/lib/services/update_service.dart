@@ -56,6 +56,9 @@ class UpdateService {
         updateAvailable: _compareSemver(latest, current) > 0,
         windowsUrl: json['windows_url']?.toString(),
         androidUrl: json['android_url']?.toString(),
+        androidArm64Url: json['android_arm64_url']?.toString(),
+        androidArmeabiV7aUrl: json['android_armeabi_v7a_url']?.toString(),
+        androidX86_64Url: json['android_x86_64_url']?.toString(),
         notes: json['notes']?.toString(),
       );
     } finally {
@@ -160,6 +163,9 @@ class UpdateInfo {
     required this.updateAvailable,
     this.windowsUrl,
     this.androidUrl,
+    this.androidArm64Url,
+    this.androidArmeabiV7aUrl,
+    this.androidX86_64Url,
     this.notes,
     this.error,
   });
@@ -169,6 +175,9 @@ class UpdateInfo {
         updateAvailable = false,
         windowsUrl = null,
         androidUrl = null,
+        androidArm64Url = null,
+        androidArmeabiV7aUrl = null,
+        androidX86_64Url = null,
         notes = null;
 
   final String currentVersion;
@@ -176,6 +185,12 @@ class UpdateInfo {
   final bool updateAvailable;
   final String? windowsUrl;
   final String? androidUrl;
+
+  /// Per-ABI APK URLs published by the worker — preferred over
+  /// [androidUrl] (the universal fallback) because each is ~3x smaller.
+  final String? androidArm64Url;
+  final String? androidArmeabiV7aUrl;
+  final String? androidX86_64Url;
   final String? notes;
   final String? error;
 

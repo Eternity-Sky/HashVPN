@@ -172,11 +172,11 @@ jobs:
       - name: Build APK (release)
         working-directory: apps/flutter
         run: flutter build apk --release
-      - name: Upload APK
+      - name: Upload APKs
         uses: actions/upload-artifact@v4
         with:
           name: hashvpn-android
-          path: apps/flutter/build/app/outputs/flutter-apk/app-release.apk
+          path: apps/flutter/build/app/outputs/flutter-apk/
 
   pages:
     needs: [windows, android]
@@ -209,8 +209,11 @@ jobs:
           (cd win && zip -qr "../$SITE/hashvpn-windows-x64.zip" .)
           rm -rf win
 
-          # Android: single apk.
-          cp artifacts/hashvpn-android/app-release.apk "$SITE/hashvpn-android.apk"
+          # Android: per-ABI APKs (~65MB each) + universal fallback.
+          cp artifacts/hashvpn-android/app-arm64-v8a-release.apk "$SITE/hashvpn-android-arm64-v8a.apk"
+          cp artifacts/hashvpn-android/app-armeabi-v7a-release.apk "$SITE/hashvpn-android-armeabi-v7a.apk"
+          cp artifacts/hashvpn-android/app-x86_64-release.apk "$SITE/hashvpn-android-x86_64.apk"
+          cp artifacts/hashvpn-android/app-universal-release.apk "$SITE/hashvpn-android.apk"
 
           # version.json consumed by the app's update checker (no backend).
           # Downloads go through GitHub Releases so gh-proxy.com can accelerate them.
@@ -230,7 +233,10 @@ jobs:
             "version_code": ${CODE:-0},
             "notes": "GitHub Actions build",
             "windows_url": "$DL/dl/windows",
-            "android_url": "$DL/dl/android"
+            "android_url": "$REL/hashvpn-android.apk",
+            "android_arm64_url": "$DL/dl/android-arm64-v8a",
+            "android_armeabi_v7a_url": "$DL/dl/android-armeabi-v7a",
+            "android_x86_64_url": "$DL/dl/android-x86_64"
           }
           EOF
 
@@ -252,7 +258,9 @@ jobs:
             <h1>HashVPN</h1>
             <p class="muted">Latest build artifacts. The app checks <code>version.json</code> for updates and downloads via mirror fallback.</p>
             <p><a class="btn" href="$DL/dl/windows">Windows x64 (.zip)</a></p>
-            <p><a class="btn" href="$DL/dl/android">Android (.apk)</a></p>
+            <p><a class="btn" href="$DL/dl/android-arm64-v8a">Android ARM64 (.apk)</a></p>
+            <p><a class="btn" href="$DL/dl/android-armeabi-v7a">Android ARMv7 (.apk)</a></p>
+            <p><a class="btn" href="$DL/dl/android-x86_64">Android x86_64 (.apk)</a></p>
             <p class="muted">version.json: <a href="version.json">view</a> · <a href="https://github.com/Eternity-Sky/HashVPN/releases">releases</a></p>
           </body>
           </html>
@@ -284,7 +292,11 @@ jobs:
 
           # Binaries first — version.json must only point at live files.
           upload site/downloads/hashvpn-windows-x64.zip windows
-          upload site/downloads/hashvpn-android.apk android
+          upload site/downloads/hashvpn-android-arm64-v8a.apk android-arm64-v8a
+          upload site/downloads/hashvpn-android-armeabi-v7a.apk android-armeabi-v7a
+          upload site/downloads/hashvpn-android-x86_64.apk android-x86_64
+          # /dl/android stays arm64 as the generic default.
+          upload site/downloads/hashvpn-android-arm64-v8a.apk android
           curl -fsS --retry 3 -X PUT "$DL/api/admin/version" \
             -H "$AUTH" -H "content-type: application/json" \
             --data-binary @site/version.json
