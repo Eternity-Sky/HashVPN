@@ -846,28 +846,11 @@ static SYS_PROXY_ON: std::sync::atomic::AtomicBool =
 const BYPASS_GLOBAL: &str = "<local>";
 const BYPASS_RULE: &str = "localhost;127.*;10.*;172.16.*;172.17.*;172.18.*;172.19.*;172.20.*;172.21.*;172.22.*;172.23.*;172.24.*;172.25.*;172.26.*;172.27.*;172.28.*;172.29.*;172.30.*;172.31.*;192.168.*;<local>;*.local;*.lan;*.home.arpa;*.cn;*.com.cn;*.net.cn;*.org.cn;*.edu.cn;*.gov.cn;*.ac.cn;*.mil.cn";
 
-#[cfg(windows)]
-fn internet_settings_notify() {
-    use windows_sys::Win32::Networking::WinInet::{
-        InternetSetOptionW, INTERNET_OPTION_REFRESH, INTERNET_OPTION_SETTINGS_CHANGED,
-    };
-    unsafe {
-        // Tell WinINET to reload proxy settings so apps pick them up
-        // without restart.
-        InternetSetOptionW(
-            std::ptr::null_mut(),
-            INTERNET_OPTION_SETTINGS_CHANGED,
-            std::ptr::null(),
-            0,
-        );
-        InternetSetOptionW(
-            std::ptr::null_mut(),
-            INTERNET_OPTION_REFRESH,
-            std::ptr::null(),
-            0,
-        );
-    }
-}
+// NB: InternetSetOptionW(SETTINGS_CHANGED/REFRESH) is deliberately
+// NOT called — it broadcasts to all top-level windows synchronously
+// and can block indefinitely, which froze connect/disconnect in the
+// UI. The registry values alone are picked up by Firefox/Chrome/Edge
+// on their next connection attempt.
 
 #[cfg(windows)]
 fn set_system_proxy(server: &str, bypass: &str) -> Result<(), String> {
@@ -885,7 +868,6 @@ fn set_system_proxy(server: &str, bypass: &str) -> Result<(), String> {
         .map_err(|e| format!("ProxyServer: {}", e))?;
     key.set_value("ProxyOverride", &bypass)
         .map_err(|e| format!("ProxyOverride: {}", e))?;
-    internet_settings_notify();
     Ok(())
 }
 
@@ -904,7 +886,6 @@ fn clear_system_proxy() -> Result<(), String> {
         .map_err(|e| format!("ProxyEnable: {}", e))?;
     let _ = key.delete_value("ProxyServer");
     let _ = key.delete_value("ProxyOverride");
-    internet_settings_notify();
     Ok(())
 }
 

@@ -40,10 +40,17 @@ class VpnController extends ChangeNotifier {
   bool get ruleMode => _ruleMode;
 
   /// Global = proxy everything; rule = bypass intranet/CN domains.
+  /// Applies on next connect — if currently connected, restarts the
+  /// session so the new bypass list takes effect immediately.
   void setRuleMode(bool rule) {
     if (_ruleMode == rule) return;
     _ruleMode = rule;
     notifyListeners();
+    if (_state == VpnState.connected && _selectedNode != null) {
+      _state = VpnState.reconnecting;
+      notifyListeners();
+      unawaited(_service.connect(_selectedNode!, ruleMode: rule));
+    }
   }
 
   Duration? get duration {
@@ -126,8 +133,10 @@ class VpnController extends ChangeNotifier {
     _latencyMs = await _service.testLatency(node);
     notifyListeners();
     // Switching nodes while connected restarts the tunnel on the new
-    // node — otherwise stats/ping would keep describing the old node.
+    // node — show the reconnecting state so the UI doesn't look dead.
     if (wasConnected) {
+      _state = VpnState.reconnecting;
+      notifyListeners();
       unawaited(_service.connect(node, ruleMode: _ruleMode));
     }
   }
