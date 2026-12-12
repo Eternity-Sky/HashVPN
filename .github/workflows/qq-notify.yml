@@ -1,0 +1,50 @@
+name: qq-notify
+
+on:
+  release:
+    types: [published]
+
+jobs:
+  notify:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Post release links to QQ group
+        env:
+          QQ_APP_ID: ${{ secrets.QQ_APP_ID }}
+          QQ_APP_SECRET: ${{ secrets.QQ_APP_SECRET }}
+          QQ_GROUP_OPENID: ${{ secrets.QQ_GROUP_OPENID }}
+        run: |
+          set -e
+          TAG="${{ github.event.release.tag_name }}"
+          BASE="${{ github.event.release.html_url }}/releases/download/$TAG"
+
+          TOKEN=$(curl -fsS -X POST https://bots.qq.com/app/getAppAccessToken \
+            -H 'content-type: application/json' \
+            -d "{\"appId\":\"$QQ_APP_ID\",\"clientSecret\":\"$QQ_APP_SECRET\"}" \
+            | python3 -c 'import json,sys; print(json.load(sys.stdin)["access_token"])')
+          echo "got access_token"
+
+          CONTENT=$(python3 - "$TAG" "$BASE" <<'PY'
+          import json, sys
+tag, base = sys.argv[1], sys.argv[2]
+links = [
+    ("Windows x64", f"{base}/hashvpn-windows-x64.zip"),
+    ("Android ARM64", f"{base}/hashvpn-android-arm64-v8a.apk"),
+    ("Android ARMv7", f"{base}/hashvpn-android-armeabi-v7a.apk"),
+    ("Android x86_64", f"{base}/hashvpn-android-x86_64.apk"),
+    ("Android universal", f"{base}/hashvpn-android.apk"),
+]
+body = "\n".join(f"[{n}]({u})" for n, u in links)
+print(json.dumps({
+    "msg_type": 2,
+    "markdown": {"content": f"## HashVPN {tag} 已发布\n\n{body}"},
+}))
+PY
+          )
+
+          curl -fsS -X POST \
+            "https://api.sgroup.qq.com/v2/groups/$QQ_GROUP_OPENID/messages" \
+            -H "Authorization: QQBot $TOKEN" \
+            -H 'content-type: application/json' \
+            -d "$CONTENT"
+          echo "message sent"
