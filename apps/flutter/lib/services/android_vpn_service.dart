@@ -68,7 +68,7 @@ class AndroidVpnService implements VpnService {
       if (!ready) {
         _controller.add(const VpnStateEvent(VpnState.disconnected));
         _controller.add(const VpnErrorEvent(
-            'VPN permission required — tap connect again after granting'));
+            '需要 VPN 权限——授权后请再次点击连接'));
         return;
       }
       // 2) Generate the TUN-mode config via the Rust core.

@@ -58,7 +58,7 @@ class _Root extends StatelessWidget {
         body: Center(
           child: Padding(
             padding: const EdgeInsets.all(24),
-            child: Text('Failed to load nodes:\n${nodes.error}'),
+            child: Text('节点加载失败：\n${nodes.error}'),
           ),
         ),
       );

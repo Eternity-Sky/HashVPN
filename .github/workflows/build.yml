@@ -50,6 +50,11 @@ jobs:
     runs-on: windows-2022
     steps:
       - uses: actions/checkout@v4
+      - name: Stamp build version
+        shell: pwsh
+        run: |
+          $v = "0.1.$env:GITHUB_RUN_NUMBER+$env:GITHUB_RUN_NUMBER"
+          (Get-Content apps/flutter/pubspec.yaml) -replace '^version: .*', "version: $v" | Set-Content apps/flutter/pubspec.yaml
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: x86_64-pc-windows-msvc
@@ -145,6 +150,8 @@ jobs:
           flutter-version: '3.35.5'
           channel: stable
           cache: true
+      - name: Stamp build version
+        run: sed -i "s/^version: .*/version: 0.1.${{ github.run_number }}+${{ github.run_number }}/" apps/flutter/pubspec.yaml
       - run: flutter pub get
         working-directory: apps/flutter
       - name: Build APK (release)
@@ -158,6 +165,8 @@ jobs:
 
   pages:
     needs: [windows, android]
+    # Only publish releases/pages for real builds, not PR checks.
+    if: github.event_name != 'pull_request'
     runs-on: ubuntu-latest
     permissions:
       pages: write
@@ -190,8 +199,10 @@ jobs:
 
           # version.json consumed by the app's update checker (no backend).
           # Downloads go through GitHub Releases so gh-proxy.com can accelerate them.
-          VER=$(grep '^version:' apps/flutter/pubspec.yaml | awk '{print $2}' | cut -d+ -f1)
-          CODE=$(grep '^version:' apps/flutter/pubspec.yaml | awk '{print $2}' | cut -d+ -f2)
+          # Version is stamped per-run (0.1.<run_number>) so every build is
+          # newer than the last — the in-app update check relies on this.
+          VER="0.1.${{ github.run_number }}"
+          CODE="${{ github.run_number }}"
           TAG="v$VER"
           REL="https://github.com/Eternity-Sky/HashVPN/releases/download/$TAG"
           PROXY="https://gh-proxy.com"

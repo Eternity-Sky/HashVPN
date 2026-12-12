@@ -19,7 +19,7 @@ Future<void> showNodePicker(
       child: nodes.isEmpty
           ? const Padding(
               padding: EdgeInsets.all(32),
-              child: Center(child: Text('No nodes configured')),
+              child: Center(child: Text('未配置节点')),
             )
           : ListView.separated(
               shrinkWrap: true,

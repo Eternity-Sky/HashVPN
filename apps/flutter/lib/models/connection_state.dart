@@ -21,13 +21,13 @@ enum VpnState {
       };
 
   String get label => switch (this) {
-        VpnState.disconnected => 'Disconnected',
-        VpnState.requestingPermission => 'Authorizing',
-        VpnState.connecting => 'Connecting',
-        VpnState.connected => 'Connected',
-        VpnState.disconnecting => 'Disconnecting',
-        VpnState.reconnecting => 'Reconnecting',
-        VpnState.error => 'Error',
+        VpnState.disconnected => '未连接',
+        VpnState.requestingPermission => '授权中',
+        VpnState.connecting => '连接中',
+        VpnState.connected => '已连接',
+        VpnState.disconnecting => '断开中',
+        VpnState.reconnecting => '重连中',
+        VpnState.error => '错误',
       };
 
   bool get isBusy =>

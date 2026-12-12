@@ -6,6 +6,7 @@ import android.content.Intent
 import android.net.VpnService
 import android.os.Handler
 import android.os.Looper
+import android.util.Log
 import io.flutter.embedding.engine.plugins.FlutterPlugin
 import io.flutter.embedding.engine.plugins.activity.ActivityAware
 import io.flutter.embedding.engine.plugins.activity.ActivityPluginBinding
@@ -26,6 +27,7 @@ class VpnPlugin :
     PluginRegistry.ActivityResultListener {
 
     companion object {
+        private const val TAG = "HashVpnPlugin"
         private const val METHOD_CHANNEL = "hashvpn/vpn"
         private const val EVENT_CHANNEL = "hashvpn/vpn_events"
         private const val REQ_VPN = 0x4856 // 'HV'
@@ -104,19 +106,26 @@ class VpnPlugin :
         val ctx = appContext ?: run { result.error("no_context", null, null); return }
         when (call.method) {
             "prepare" -> {
-                val intent = VpnService.prepare(ctx)
-                if (intent == null) {
-                    result.success(true)
-                } else {
-                    val act = activity
-                    if (act != null) {
-                        act.startActivityForResult(intent, REQ_VPN)
-                        result.success(false)
+                try {
+                    val intent = VpnService.prepare(ctx)
+                    if (intent == null) {
+                        result.success(true)
                     } else {
-                        intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                        ctx.startActivity(intent)
-                        result.success(false)
+                        val act = activity
+                        if (act != null) {
+                            act.startActivityForResult(intent, REQ_VPN)
+                            result.success(false)
+                        } else {
+                            intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                            ctx.startActivity(intent)
+                            result.success(false)
+                        }
                     }
+                } catch (e: Exception) {
+                    // e.g. WSA has no VPN consent activity — surface it
+                    // instead of silently doing nothing.
+                    Log.w(TAG, "vpn prepare failed", e)
+                    result.error("prepare_failed", e.message, null)
                 }
             }
             "connect" -> {
@@ -124,13 +133,23 @@ class VpnPlugin :
                 if (config.isNullOrEmpty()) {
                     result.error("bad_args", "config required", null)
                 } else {
-                    HashVpnVpnService.connect(ctx, config)
-                    result.success(null)
+                    try {
+                        HashVpnVpnService.connect(ctx, config)
+                        result.success(null)
+                    } catch (e: Exception) {
+                        Log.w(TAG, "vpn connect failed", e)
+                        result.error("connect_failed", e.message, null)
+                    }
                 }
             }
             "disconnect" -> {
-                HashVpnVpnService.disconnect(ctx)
-                result.success(null)
+                try {
+                    HashVpnVpnService.disconnect(ctx)
+                    result.success(null)
+                } catch (e: Exception) {
+                    Log.w(TAG, "vpn disconnect failed", e)
+                    result.error("disconnect_failed", e.message, null)
+                }
             }
             "isRunning" -> result.success(HashVpnVpnService.running)
             else -> result.notImplemented()

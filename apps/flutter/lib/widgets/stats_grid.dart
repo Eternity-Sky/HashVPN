@@ -61,12 +61,12 @@ class StatsGrid extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final stats = [
-      StatItem(label: 'Download', value: downRate, highlight: true),
-      StatItem(label: 'Upload', value: upRate, highlight: true),
-      StatItem(label: 'Total Download', value: totalDown),
-      StatItem(label: 'Total Upload', value: totalUp),
-      StatItem(label: 'Ping', value: ping),
-      StatItem(label: 'Duration', value: duration),
+      StatItem(label: '下载', value: downRate, highlight: true),
+      StatItem(label: '上传', value: upRate, highlight: true),
+      StatItem(label: '下载总量', value: totalDown),
+      StatItem(label: '上传总量', value: totalUp),
+      StatItem(label: '延迟', value: ping),
+      StatItem(label: '时长', value: duration),
     ];
     return GridView.count(
       crossAxisCount: 3,

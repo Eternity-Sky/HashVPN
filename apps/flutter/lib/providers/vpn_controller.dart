@@ -89,7 +89,7 @@ class VpnController extends ChangeNotifier {
   Future<void> connect() async {
     final node = _selectedNode;
     if (node == null) {
-      _error = 'No node configured';
+      _error = '未配置节点';
       notifyListeners();
       return;
     }

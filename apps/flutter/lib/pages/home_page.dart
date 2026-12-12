@@ -96,7 +96,7 @@ class _HomePageState extends State<HomePage> {
         actions: [
           IconButton(
             icon: const Icon(Icons.settings_outlined, size: 20),
-            tooltip: 'Settings',
+            tooltip: '设置',
             onPressed: () => Navigator.of(context).push(
               MaterialPageRoute(builder: (_) => const SettingsPage()),
             ),
@@ -138,7 +138,7 @@ class _HomePageState extends State<HomePage> {
                   padding: const EdgeInsets.symmetric(
                       horizontal: 12, vertical: 6),
                   child: Text(
-                    node?.name ?? 'No node',
+                    node?.name ?? '无节点',
                     overflow: TextOverflow.ellipsis,
                     style: theme.textTheme.bodyMedium?.copyWith(
                       color: theme.colorScheme.onSurfaceVariant,
@@ -151,11 +151,11 @@ class _HomePageState extends State<HomePage> {
                     segments: const [
                       ButtonSegment(
                           value: false,
-                          label: Text('Global', style: TextStyle(fontSize: 12)),
+                          label: Text('全局', style: TextStyle(fontSize: 12)),
                           icon: Icon(Icons.public, size: 14)),
                       ButtonSegment(
                           value: true,
-                          label: Text('Rule', style: TextStyle(fontSize: 12)),
+                          label: Text('规则', style: TextStyle(fontSize: 12)),
                           icon: Icon(Icons.alt_route, size: 14)),
                     ],
                     selected: {c.ruleMode},
@@ -179,7 +179,7 @@ class _HomePageState extends State<HomePage> {
                   Padding(
                     padding: const EdgeInsets.only(top: 16),
                     child: Text(
-                      'DEBUG: mock backend - no real tunnel',
+                      '调试：模拟后端，未建立真实隧道',
                       style: theme.textTheme.labelSmall?.copyWith(
                         color: theme.colorScheme.onSurfaceVariant,
                       ),

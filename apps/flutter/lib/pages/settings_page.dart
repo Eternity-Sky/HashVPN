@@ -34,10 +34,10 @@ class _SettingsPageState extends State<SettingsPage> {
       final sb = await HashVpnCore.singboxInfo();
       final sbVer = sb['found'] == true
           ? sb['version'].toString().split('\n').first
-          : 'not found';
-      return 'core $ver (ABI $abi)\nsing-box $sbVer';
+          : 'sing-box 未找到';
+      return '核心 $ver (ABI $abi)\nsing-box $sbVer';
     } catch (e) {
-      return 'core unavailable: ${e is CoreException ? e.code : e}';
+      return '核心不可用：${e is CoreException ? e.code : e}';
     }
   }
 
@@ -48,7 +48,7 @@ class _SettingsPageState extends State<SettingsPage> {
     final messenger = ScaffoldMessenger.of(context);
     setState(() => _checkingUpdate = true);
     messenger.showSnackBar(
-        const SnackBar(content: Text('Checking for updates…')));
+        const SnackBar(content: Text('正在检查更新…')));
     final info = await UpdateService().check();
     if (!mounted) return;
     setState(() => _checkingUpdate = false);
@@ -56,7 +56,7 @@ class _SettingsPageState extends State<SettingsPage> {
 
     if (info.hasError) {
       messenger.showSnackBar(
-          SnackBar(content: Text('Update check failed: ${info.error}')));
+          SnackBar(content: Text('检查更新失败：${info.error}')));
       return;
     }
 
@@ -64,18 +64,18 @@ class _SettingsPageState extends State<SettingsPage> {
       context: context,
       builder: (ctx) => AlertDialog(
         title: Text(info.updateAvailable
-            ? 'Update available'
-            : 'You are up to date'),
+            ? '发现新版本'
+            : '已是最新版本'),
         content: Text(info.updateAvailable
-            ? 'Current: ${info.currentVersion}\n'
-                'Latest:  ${info.latestVersion}\n\n'
+            ? '当前版本：${info.currentVersion}\n'
+                '最新版本：${info.latestVersion}\n\n'
                 '${info.notes ?? ''}'
-            : 'Current: ${info.currentVersion}\n'
-                'Latest:  ${info.latestVersion}'),
+            : '当前版本：${info.currentVersion}\n'
+                '最新版本：${info.latestVersion}'),
         actions: [
           TextButton(
             onPressed: () => Navigator.of(ctx).pop(),
-            child: const Text('Close'),
+            child: const Text('关闭'),
           ),
           if (info.updateAvailable)
             TextButton(
@@ -89,7 +89,7 @@ class _SettingsPageState extends State<SettingsPage> {
                 }
                 Navigator.of(ctx).pop();
               },
-              child: const Text('Download'),
+              child: const Text('下载'),
             ),
         ],
       ),
@@ -102,8 +102,8 @@ class _SettingsPageState extends State<SettingsPage> {
     if (!mounted) return;
     messenger.showSnackBar(SnackBar(
       content: Text(result.ok
-          ? 'Nodes updated: ${result.nodeCount}'
-          : 'Refresh failed: ${result.error}'),
+          ? '节点已更新：${result.nodeCount} 个'
+          : '刷新失败：${result.error}'),
     ));
   }
 
@@ -115,10 +115,10 @@ class _SettingsPageState extends State<SettingsPage> {
     final nodes = context.watch<NodeCatalogController>();
 
     return Scaffold(
-      appBar: AppBar(title: const Text('Settings')),
+      appBar: AppBar(title: const Text('设置')),
       body: ListView(
         children: [
-          _SectionHeader('Appearance'),
+          const _SectionHeader('外观'),
           RadioGroup<ThemeMode>(
             groupValue: themeMode,
             onChanged: (m) {
@@ -127,9 +127,9 @@ class _SettingsPageState extends State<SettingsPage> {
             child: Column(
               children: [
                 for (final (m, label) in [
-                  (ThemeMode.system, 'System'),
-                  (ThemeMode.light, 'Light'),
-                  (ThemeMode.dark, 'Dark'),
+                  (ThemeMode.system, '跟随系统'),
+                  (ThemeMode.light, '浅色'),
+                  (ThemeMode.dark, '深色'),
                 ])
                   RadioListTile<ThemeMode>(
                     value: m,
@@ -140,14 +140,14 @@ class _SettingsPageState extends State<SettingsPage> {
             ),
           ),
           const Divider(),
-          _SectionHeader('Nodes'),
+          const _SectionHeader('节点'),
           ListTile(
-            title: const Text('Node source'),
+            title: const Text('节点来源'),
             subtitle: Text(
               nodes.catalog == null
-                  ? 'not loaded'
-                  : '${nodes.catalog!.nodes.length} nodes '
-                      '(default: ${nodes.catalog!.defaultNode?.name ?? '-'})',
+                  ? '未加载'
+                  : '${nodes.catalog!.nodes.length} 个节点 '
+                      '（默认：${nodes.catalog!.defaultNode?.name ?? '-'}）',
               style: theme.textTheme.bodySmall,
             ),
           ),
@@ -159,8 +159,8 @@ class _SettingsPageState extends State<SettingsPage> {
                     child: CircularProgressIndicator(strokeWidth: 2),
                   )
                 : const Icon(Icons.sync_rounded, size: 20),
-            title: const Text('Update nodes'),
-            subtitle: const Text('Refresh from subscription'),
+            title: const Text('更新节点'),
+            subtitle: const Text('从订阅刷新'),
             enabled: !nodes.refreshing,
             onTap: _refreshNodes,
           ),
@@ -173,24 +173,24 @@ class _SettingsPageState extends State<SettingsPage> {
                       child: CircularProgressIndicator(strokeWidth: 2),
                     )
                   : const Icon(Icons.network_check_rounded, size: 20),
-              title: const Text('Test all nodes'),
+              title: const Text('测试全部节点'),
               subtitle: Text(nodes.checking
-                  ? 'checking ${nodes.checkDone}/${nodes.checkTotal}…'
+                  ? '正在测试 ${nodes.checkDone}/${nodes.checkTotal}…'
                   : nodes.checkError != null
-                      ? 'last run failed: ${nodes.checkError}'
-                      : 'measure real proxy latency per node'),
+                      ? '上次失败：${nodes.checkError}'
+                      : '测量每个节点的真实代理延迟'),
               enabled: !nodes.checking && !nodes.refreshing,
               onTap: nodes.checking ? null : () => nodes.runNodeCheck(),
             ),
           ],
           const Divider(),
-          _SectionHeader('About'),
+          const _SectionHeader('关于'),
           ListTile(
             title: const Text('HashVPN'),
             subtitle: FutureBuilder<String>(
               future: _coreInfo,
               builder: (_, snap) => Text(
-                snap.data ?? 'loading...',
+                snap.data ?? '加载中…',
                 style: theme.textTheme.bodySmall,
               ),
             ),
@@ -199,11 +199,11 @@ class _SettingsPageState extends State<SettingsPage> {
             ListTile(
               leading: Icon(Icons.science_outlined,
                   color: theme.colorScheme.error, size: 20),
-              title: Text('Mock backend',
+              title: Text('模拟后端',
                   style: theme.textTheme.bodyMedium
                       ?.copyWith(color: theme.colorScheme.error)),
               subtitle: const Text(
-                  'No real VPN tunnel is running. Debug builds only.'),
+                  '未建立真实 VPN 隧道，仅用于调试。'),
             ),
           ListTile(
             leading: _checkingUpdate
@@ -213,8 +213,8 @@ class _SettingsPageState extends State<SettingsPage> {
                     child: CircularProgressIndicator(strokeWidth: 2),
                   )
                 : const Icon(Icons.system_update_alt_rounded, size: 20),
-            title: const Text('Check for updates'),
-            subtitle: const Text('via GitHub Pages / Releases'),
+            title: const Text('检查更新'),
+            subtitle: const Text('通过 GitHub Pages / Releases'),
             enabled: !_checkingUpdate,
             onTap: _checkForUpdates,
           ),

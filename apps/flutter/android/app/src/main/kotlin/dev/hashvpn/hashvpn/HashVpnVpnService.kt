@@ -42,7 +42,10 @@ class HashVpnVpnService :
             synchronized(configLock) { pendingConfig = configJson }
             val i = Intent(context, HashVpnVpnService::class.java)
                 .setAction(ACTION_CONNECT)
-            context.startForegroundService(i)
+            // Plain startService: we never call startForeground(), so
+            // startForegroundService would crash with
+            // ForegroundServiceDidNotStartInTimeException.
+            context.startService(i)
         }
 
         fun disconnect(context: android.content.Context) {

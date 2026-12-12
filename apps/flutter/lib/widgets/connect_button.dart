@@ -34,7 +34,7 @@ class ConnectButton extends StatelessWidget {
 
     return Semantics(
       button: true,
-      label: 'Connect',
+      label: '连接',
       child: InkWell(
         onTap: busy ? null : onTap,
         customBorder: const CircleBorder(),
