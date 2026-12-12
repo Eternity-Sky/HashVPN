@@ -9,14 +9,14 @@ class UpdateService {
   UpdateService({List<String>? endpoints})
       : endpoints = endpoints ?? _defaultEndpoints;
 
-  /// Our own Cloudflare Worker serves version.json + the binaries —
-  /// fastest and no GitHub dependency. GitHub Pages/Releases stay as
-  /// fallbacks for when the worker domain is unreachable.
+  /// Update check probes two sources in order: our own Worker, then
+  /// the GitHub release asset behind gh-proxy. First one that answers
+  /// wins; download URLs inside version.json are GitHub releases and
+  /// get their own mirror fallback at download time.
   static const _defaultEndpoints = [
     'https://123.s5a.cc.cd/version.json',
-    'https://eternity-sky.github.io/HashVPN/version.json',
-    'https://github.com/Eternity-Sky/HashVPN/releases/latest/download'
-        '/version.json',
+    'https://gh-proxy.com/https://github.com/Eternity-Sky/HashVPN'
+        '/releases/latest/download/version.json',
   ];
 
   final List<String> endpoints;
