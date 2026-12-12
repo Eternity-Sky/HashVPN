@@ -58,6 +58,16 @@ class HashVpnVpnService :
         fun takePendingConfig(): String? = synchronized(configLock) {
             pendingConfig.also { pendingConfig = null }
         }
+
+        // Linux IFF_* / ARPHRD_* constants libbox expects.
+        private const val IFF_UP = 0x1
+        private const val IFF_LOOPBACK = 0x8
+        private const val IFF_POINTOPOINT = 0x10
+        private const val IFF_RUNNING = 0x40
+        private const val IFF_MULTICAST = 0x1000
+        private const val ARPHRD_ETHER = 1
+        private const val ARPHRD_IEEE80211 = 801
+        private const val ARPHRD_LOOPBACK = 772
     }
 
     private var commandServer: CommandServer? = null
@@ -83,6 +93,20 @@ class HashVpnVpnService :
         }
         Thread {
             try {
+                // Reconnect (node/rule switch) reuses this service —
+                // tear down the previous session first or the old tun
+                // fd and command server leak and the new one wedges.
+                try {
+                    commandClient?.disconnect()
+                    commandClient = null
+                    commandServer?.closeService()
+                    commandServer?.close()
+                    commandServer = null
+                    tunFd?.close()
+                    tunFd = null
+                } catch (e: Throwable) {
+                    Log.w(TAG, "pre-stop error", e)
+                }
                 Libbox.touch()
                 setupLibbox()
                 startCommandServer()
@@ -246,11 +270,81 @@ class HashVpnVpnService :
     override fun underNetworkExtension(): Boolean = false
     override fun includeAllNetworks(): Boolean = true
 
-    override fun getInterfaces(): NetworkInterfaceIterator =
-        object : NetworkInterfaceIterator {
-            override fun hasNext() = false
-            override fun next(): NetworkInterface = error("empty")
+    // libbox's auto_detect_interface needs the REAL interface list —
+    // an empty iterator leaves outbound sockets with no route to
+    // protect/bind and every connection dies (VPN "connected" but no
+    // traffic). Enumerate java.net interfaces and enrich with
+    // ConnectivityManager link properties (gateway/dns/metered).
+    override fun getInterfaces(): NetworkInterfaceIterator {
+        val cm = getSystemService(Context.CONNECTIVITY_SERVICE)
+            as android.net.ConnectivityManager
+        val props = HashMap<String, Pair<android.net.LinkProperties,
+            android.net.NetworkCapabilities?>>()
+        for (net in cm.allNetworks) {
+            val lp = cm.getLinkProperties(net) ?: continue
+            val iface = lp.interfaceName ?: continue
+            props[iface] = lp to cm.getNetworkCapabilities(net)
         }
+        val nifaces = try {
+            java.util.Collections.list(
+                java.net.NetworkInterface.getNetworkInterfaces())
+        } catch (e: Throwable) {
+            Log.w(TAG, "interface enum failed", e)
+            emptyList()
+        }
+        val list = nifaces.map { nif -> toLibboxInterface(nif, props[nif.name]) }
+        return object : NetworkInterfaceIterator {
+            private var i = 0
+            override fun hasNext() = i < list.size
+            override fun next(): NetworkInterface = list[i++]
+        }
+    }
+
+    private fun toLibboxInterface(
+        nif: java.net.NetworkInterface,
+        prop: Pair<android.net.LinkProperties,
+            android.net.NetworkCapabilities?>?,
+    ): NetworkInterface {
+        val ni = NetworkInterface()
+        ni.name = nif.name
+        ni.index = try {
+            android.system.Os.if_nametoindex(nif.name)
+        } catch (e: Throwable) { -1 }
+        ni.mtu = nif.mtu
+        var flags = 0
+        if (nif.isUp) flags = flags or IFF_UP or IFF_RUNNING
+        if (nif.isLoopback) flags = flags or IFF_LOOPBACK
+        if (nif.isPointToPoint) flags = flags or IFF_POINTOPOINT
+        if (nif.isMulticast) flags = flags or IFF_MULTICAST
+        ni.flags = flags
+        ni.type = when {
+            nif.isLoopback -> ARPHRD_LOOPBACK
+            nif.name.startsWith("wlan") -> ARPHRD_IEEE80211
+            else -> ARPHRD_ETHER
+        }
+        ni.addresses = StringIteratorImpl(
+            java.util.Collections.list(nif.inetAddresses)
+                .mapNotNull { it.hostAddress })
+        val lp = prop?.first
+        val gw = lp?.routes
+            ?.firstOrNull { it.isDefaultRoute }
+            ?.gateway?.hostAddress
+        ni.gateway = StringIteratorImpl(listOfNotNull(gw))
+        ni.dnsServer = StringIteratorImpl(
+            lp?.dnsServers?.mapNotNull { it.hostAddress } ?: emptyList())
+        val nc = prop?.second
+        ni.metered = nc != null &&
+            !nc.hasCapability(android.net.NetworkCapabilities.NET_CAPABILITY_NOT_METERED)
+        return ni
+    }
+
+    private class StringIteratorImpl(private val items: List<String>) :
+        StringIterator {
+        private var i = 0
+        override fun hasNext() = i < items.size
+        override fun len() = items.size - i
+        override fun next(): String = items[i++]
+    }
 
     override fun localDNSTransport(): LocalDNSTransport? = null
     override fun readWIFIState(): WIFIState? = null

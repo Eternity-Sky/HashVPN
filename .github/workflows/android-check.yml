@@ -1,0 +1,61 @@
+name: android-kotlin-check
+
+# Fast compile-only check for the Android Kotlin/VpnService code.
+# Full release build stays in build.yml — this exists so Kotlin breakage
+# is caught in ~2-3 min instead of waiting for the whole pipeline.
+
+on:
+  push:
+    branches: [master, main]
+    paths:
+      - 'apps/flutter/android/**'
+      - 'apps/flutter/pubspec.yaml'
+      - 'apps/flutter/lib/**'
+      - '.github/workflows/android-check.yml'
+  pull_request:
+    paths:
+      - 'apps/flutter/android/**'
+      - 'apps/flutter/pubspec.yaml'
+      - 'apps/flutter/lib/**'
+      - '.github/workflows/android-check.yml'
+  workflow_dispatch:
+
+jobs:
+  compile-kotlin:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@v4
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: '3.35.5'
+          channel: stable
+          cache: true
+      - name: Cache libbox.aar
+        id: libbox-cache
+        uses: actions/cache@v4
+        with:
+          path: apps/flutter/android/app/libs
+          key: libbox-1.14.7
+      - name: Fetch libbox.aar
+        if: steps.libbox-cache.outputs.cache-hit != 'true'
+        run: |
+          mkdir -p apps/flutter/android/app/libs
+          curl -fSL --retry 3 -o apps/flutter/android/app/libs/libbox.aar \
+            "https://gh-proxy.com/https://github.com/singbox-android/libbox/releases/download/1.14.7/libbox.aar"
+      - name: Write local.properties
+        run: |
+          FLUTTER_SDK=$(dirname "$(dirname "$(which flutter)")")
+          cat > apps/flutter/android/local.properties <<EOF
+          sdk.dir=$ANDROID_HOME
+          flutter.sdk=$FLUTTER_SDK
+          EOF
+      - run: flutter pub get
+        working-directory: apps/flutter
+      - name: Compile debug Kotlin
+        working-directory: apps/flutter/android
+        run: ./gradlew :app:compileDebugKotlin --console=plain
