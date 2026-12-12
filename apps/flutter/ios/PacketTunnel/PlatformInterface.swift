@@ -53,12 +53,9 @@ final class HashVpnPlatformInterface: NSObject,
             var dnsSettings: NEDNSSettings?
             if let dnsMode = options.getDNSMode(), dnsMode.value != LibboxDNSModeDisabled {
                 var dnsServers: [String] = []
-                if let dnsServerIterator = try options.getDNSServerAddress() {
-                    while dnsServerIterator.hasNext() {
-                        if let server = dnsServerIterator.next() {
-                            dnsServers.append(server)
-                        }
-                    }
+                let dnsServerIterator = try options.getDNSServerAddress()
+                while dnsServerIterator.hasNext() {
+                    dnsServers.append(dnsServerIterator.next())
                 }
                 if !dnsServers.isEmpty {
                     dnsSettings = NEDNSSettings(servers: dnsServers)
@@ -167,9 +164,7 @@ final class HashVpnPlatformInterface: NSObject,
             var bypassDomains: [String] = []
             if let bypassIterator = options.getHTTPProxyBypassDomain() {
                 while bypassIterator.hasNext() {
-                    if let domain = bypassIterator.next() {
-                        bypassDomains.append(domain)
-                    }
+                    bypassDomains.append(bypassIterator.next())
                 }
             }
             if !bypassDomains.isEmpty {
@@ -178,9 +173,7 @@ final class HashVpnPlatformInterface: NSObject,
             var matchDomains: [String] = []
             if let matchIterator = options.getHTTPProxyMatchDomain() {
                 while matchIterator.hasNext() {
-                    if let domain = matchIterator.next() {
-                        matchDomains.append(domain)
-                    }
+                    matchDomains.append(matchIterator.next())
                 }
             }
             if !matchDomains.isEmpty {
@@ -353,8 +346,8 @@ final class HashVpnPlatformInterface: NSObject,
     func clearDNSCache() {
         guard let networkSettings, let provider else { return }
         runBlocking { [self] in
-            provider.reasserting = true
-            defer { provider.reasserting = false }
+            provider.settingsReasserting = true
+            defer { provider.settingsReasserting = false }
             try? await provider.setTunnelNetworkSettings(nil)
             try? await provider.setTunnelNetworkSettings(networkSettings)
         }

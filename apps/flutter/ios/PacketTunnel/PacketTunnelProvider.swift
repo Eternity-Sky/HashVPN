@@ -21,8 +21,9 @@ class PacketTunnelProvider: NEPacketTunnelProvider {
     private var tunnelOptions: [String: NSObject] = [:]
     private var serviceStopped = false
     /// Set while re-applying tunnel network settings so libbox does not
-    /// treat the reassert as a route change.
-    var reasserting = false
+    /// treat the reassert as a route change. (`reasserting` is already a
+    /// member of NEPacketTunnelProvider, hence the different name.)
+    var settingsReasserting = false
 
     override init() {
         super.init()
@@ -153,8 +154,8 @@ class PacketTunnelProvider: NEPacketTunnelProvider {
                     NSLocalizedDescriptionKey: "missing configContent",
                 ])
             }
-            reasserting = true
-            defer { reasserting = false }
+            settingsReasserting = true
+            defer { settingsReasserting = false }
             try commandServer?.startOrReloadService(config, options: LibboxOverrideOptions())
         }
     }
