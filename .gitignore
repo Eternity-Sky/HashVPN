@@ -18,3 +18,7 @@ apps/flutter/.flutter-plugins-dependencies
 .DS_Store
 Thumbs.db
 apps/flutter/android/app/libs/
+
+# Android release signing (never commit)
+apps/flutter/android/key.properties
+apps/flutter/android/app/*.keystore

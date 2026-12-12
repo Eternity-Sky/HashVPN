@@ -153,6 +153,19 @@ jobs:
       - name: Stamp build version
         run: |
           sed -i "s/^version: .*/version: 0.1.${{ github.run_number }}+${{ github.run_number }}/" apps/flutter/pubspec.yaml
+      - name: Configure release signing
+        env:
+          HASHVPN_KEYSTORE_B64: ${{ secrets.HASHVPN_KEYSTORE_B64 }}
+          HASHVPN_STORE_PASSWORD: ${{ secrets.HASHVPN_STORE_PASSWORD }}
+          HASHVPN_KEY_PASSWORD: ${{ secrets.HASHVPN_KEY_PASSWORD }}
+        run: |
+          echo "$HASHVPN_KEYSTORE_B64" | base64 -d > apps/flutter/android/app/hashvpn-release.keystore
+          cat > apps/flutter/android/key.properties <<EOF
+          storePassword=$HASHVPN_STORE_PASSWORD
+          keyPassword=$HASHVPN_KEY_PASSWORD
+          keyAlias=hashvpn
+          storeFile=hashvpn-release.keystore
+          EOF
       - run: flutter pub get
         working-directory: apps/flutter
       - name: Build APK (release)
