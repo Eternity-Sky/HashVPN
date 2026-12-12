@@ -172,6 +172,19 @@ jobs:
       - name: Build APK (release)
         working-directory: apps/flutter
         run: flutter build apk --release
+      - name: Normalize APK names
+        run: |
+          cd apps/flutter/build/app/outputs/flutter-apk
+          ls -la
+          for abi in arm64-v8a armeabi-v7a x86_64; do
+            f=$(ls *"${abi}"*.apk 2>/dev/null | head -1)
+            if [ -n "$f" ]; then mv "$f" "hashvpn-${abi}.apk"; fi
+          done
+          # Whatever remains is the universal APK.
+          for f in *.apk; do
+            case "$f" in hashvpn-*.apk) ;; *) mv "$f" hashvpn-universal.apk;; esac
+          done
+          ls -la
       - name: Upload APKs
         uses: actions/upload-artifact@v4
         with:
@@ -210,10 +223,10 @@ jobs:
           rm -rf win
 
           # Android: per-ABI APKs (~65MB each) + universal fallback.
-          cp artifacts/hashvpn-android/app-arm64-v8a-release.apk "$SITE/hashvpn-android-arm64-v8a.apk"
-          cp artifacts/hashvpn-android/app-armeabi-v7a-release.apk "$SITE/hashvpn-android-armeabi-v7a.apk"
-          cp artifacts/hashvpn-android/app-x86_64-release.apk "$SITE/hashvpn-android-x86_64.apk"
-          cp artifacts/hashvpn-android/app-universal-release.apk "$SITE/hashvpn-android.apk"
+          cp artifacts/hashvpn-android/hashvpn-arm64-v8a.apk "$SITE/hashvpn-android-arm64-v8a.apk"
+          cp artifacts/hashvpn-android/hashvpn-armeabi-v7a.apk "$SITE/hashvpn-android-armeabi-v7a.apk"
+          cp artifacts/hashvpn-android/hashvpn-x86_64.apk "$SITE/hashvpn-android-x86_64.apk"
+          cp artifacts/hashvpn-android/hashvpn-universal.apk "$SITE/hashvpn-android.apk"
 
           # version.json consumed by the app's update checker (no backend).
           # Downloads go through GitHub Releases so gh-proxy.com can accelerate them.
