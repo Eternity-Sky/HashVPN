@@ -61,9 +61,25 @@ class _SettingsPageState extends State<SettingsPage> {
     '',
   ];
 
+  /// Maps a GitHub release asset name to its mirror on our Worker.
+  /// The universal APK has no worker copy (it would be ~200MB), so it
+  /// falls through to the gh-proxy mirrors only.
+  static String? _workerDlFor(String canonical) {
+    final seg = Uri.tryParse(canonical)?.pathSegments.lastOrNull ?? '';
+    const map = {
+      'hashvpn-windows-x64.zip': 'windows',
+      'hashvpn-android-arm64-v8a.apk': 'android-arm64-v8a',
+      'hashvpn-android-armeabi-v7a.apk': 'android-armeabi-v7a',
+      'hashvpn-android-x86_64.apk': 'android-x86_64',
+    };
+    final type = map[seg];
+    return type == null ? null : 'https://123.s5a.cc.cd/dl/$type';
+  }
+
   List<String> _downloadCandidates(String canonical) {
-    if (!canonical.contains('github.com')) return [canonical];
     final urls = <String>[];
+    final worker = _workerDlFor(canonical);
+    if (worker != null) urls.add(worker);
     for (final m in _mirrors) {
       urls.add(m.isEmpty ? canonical : '$m$canonical');
     }
