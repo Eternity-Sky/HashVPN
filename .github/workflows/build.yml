@@ -1,0 +1,82 @@
+name: build
+
+on:
+  push:
+    branches: [master, main]
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  rust-test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: core/rust -> core/rust/target
+      - name: cargo test
+        run: cargo test --manifest-path core/rust/Cargo.toml
+
+  flutter-test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: '3.35.5'
+          channel: stable
+          cache: true
+      - run: flutter pub get
+        working-directory: apps/flutter
+      - run: flutter analyze
+        working-directory: apps/flutter
+      - run: flutter test
+        working-directory: apps/flutter
+
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-pc-windows-msvc
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: core/rust -> core/rust/target
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: '3.35.5'
+          channel: stable
+          cache: true
+      - name: Fetch pinned sing-box
+        shell: pwsh
+        run: ./tool/fetch_singbox.ps1 -Mirror ""
+      - name: Build Windows release
+        working-directory: apps/flutter
+        run: flutter build windows --release
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: hashvpn-windows-x64
+          path: apps/flutter/build/windows/x64/runner/Release/
+
+  android:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: '3.35.5'
+          channel: stable
+          cache: true
+      - run: flutter pub get
+        working-directory: apps/flutter
+      - name: Build APK (release)
+        working-directory: apps/flutter
+        run: flutter build apk --release
+      - name: Upload APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: hashvpn-android
+          path: apps/flutter/build/app/outputs/flutter-apk/app-release.apk
