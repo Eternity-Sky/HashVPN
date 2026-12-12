@@ -60,15 +60,12 @@ class HashVpnVpnService :
             pendingConfig.also { pendingConfig = null }
         }
 
-        // Linux IFF_* / ARPHRD_* constants libbox expects.
+        // Linux IFF_* flags libbox expects.
         private const val IFF_UP = 0x1
         private const val IFF_LOOPBACK = 0x8
         private const val IFF_POINTOPOINT = 0x10
         private const val IFF_RUNNING = 0x40
         private const val IFF_MULTICAST = 0x1000
-        private const val ARPHRD_ETHER = 1
-        private const val ARPHRD_IEEE80211 = 801
-        private const val ARPHRD_LOOPBACK = 772
     }
 
     private var commandServer: CommandServer? = null
@@ -280,35 +277,79 @@ class HashVpnVpnService :
     override fun usePlatformBridge(): Boolean = false
     override fun usePlatformShell(): Boolean = false
     override fun underNetworkExtension(): Boolean = false
-    override fun includeAllNetworks(): Boolean = true
+    override fun includeAllNetworks(): Boolean = false
 
-    // libbox's auto_detect_interface needs the REAL interface list —
-    // an empty iterator leaves outbound sockets with no route to
-    // protect/bind and every connection dies (VPN "connected" but no
-    // traffic). Enumerate java.net interfaces and enrich with
-    // ConnectivityManager link properties (gateway/dns/metered).
+    // Mirrors sing-box-for-android's getInterfaces(): iterate
+    // ConnectivityManager networks (the reliable source — java.net
+    // enumeration can return empty on restricted/OEM devices), enrich
+    // each with the matching java.net interface for MTU/index/
+    // addresses. Addresses MUST be CIDR prefixes ("ip/prefix") — libbox
+    // parses them with netip.MustParsePrefix; bare IPs break interface
+    // detection and every connection dies.
     override fun getInterfaces(): NetworkInterfaceIterator {
-        val cm = getSystemService(Context.CONNECTIVITY_SERVICE)
-            as android.net.ConnectivityManager
-        val props = HashMap<String, Pair<android.net.LinkProperties,
-            android.net.NetworkCapabilities?>>()
-        for (net in cm.allNetworks) {
-            val lp = cm.getLinkProperties(net) ?: continue
-            val iface = lp.interfaceName ?: continue
-            props[iface] = lp to cm.getNetworkCapabilities(net)
-        }
-        // Exclude our own tun interface — if libbox sees it in the
-        // interface list, auto_detect_interface can pick it as the
-        // outbound path and loop all traffic back into the tunnel.
-        val nifaces = try {
+        val cm = connectivity()
+        val byName = try {
             java.util.Collections.list(
                 java.net.NetworkInterface.getNetworkInterfaces())
-                .filter { !it.name.startsWith("tun") }
+                .associateBy { it.name }
         } catch (e: Throwable) {
             Log.w(TAG, "interface enum failed", e)
-            emptyList()
+            emptyMap()
         }
-        val list = nifaces.map { nif -> toLibboxInterface(nif, props[nif.name]) }
+        val list = ArrayList<NetworkInterface>()
+        for (net in cm.allNetworks) {
+            val lp = cm.getLinkProperties(net) ?: continue
+            val nc = cm.getNetworkCapabilities(net) ?: continue
+            val name = lp.interfaceName ?: continue
+            if (name.startsWith("tun")) continue // our own tunnel iface
+            val nif = byName[name]
+            val ni = NetworkInterface()
+            ni.name = name
+            ni.index = interfaceIndex(name)
+            ni.mtu = nif?.mtu ?: -1
+            var flags = 0
+            if (nc.hasCapability(
+                    android.net.NetworkCapabilities.NET_CAPABILITY_INTERNET)) {
+                flags = flags or IFF_UP or IFF_RUNNING
+            }
+            if (nif?.isLoopback == true) flags = flags or IFF_LOOPBACK
+            if (nif?.isPointToPoint == true) flags = flags or IFF_POINTOPOINT
+            if (nif?.supportsMulticast() == true) {
+                flags = flags or IFF_MULTICAST
+            }
+            ni.flags = flags
+            ni.type = when {
+                nc.hasTransport(android.net.NetworkCapabilities.TRANSPORT_WIFI) ->
+                    Libbox.InterfaceTypeWIFI
+                nc.hasTransport(android.net.NetworkCapabilities.TRANSPORT_CELLULAR) ->
+                    Libbox.InterfaceTypeCellular
+                nc.hasTransport(android.net.NetworkCapabilities.TRANSPORT_ETHERNET) ->
+                    Libbox.InterfaceTypeEthernet
+                else -> Libbox.InterfaceTypeOther
+            }
+            // IPv6 link-local addrs carry a "%scope" suffix that
+            // netip.MustParsePrefix rejects — drop them.
+            ni.addresses = StringIteratorImpl(
+                (nif?.interfaceAddresses?.map {
+                    "${it.address.hostAddress}/${it.networkPrefixLength}"
+                } ?: (if (Build.VERSION.SDK_INT >= 29) {
+                    lp.linkAddresses.map {
+                        "${it.address.hostAddress}/${it.prefixLength}"
+                    }
+                } else emptyList())
+                    .filterNot { it.contains('%') })
+            ni.gateway = StringIteratorImpl(
+                lp.routes
+                    .filter { it.destination.prefixLength == 0 }
+                    .mapNotNull { it.gateway }
+                    .filterNot { it.isAnyLocalAddress }
+                    .mapNotNull { it.hostAddress })
+            ni.dnsServer = StringIteratorImpl(
+                lp.dnsServers.mapNotNull { it.hostAddress })
+            ni.metered = !nc.hasCapability(
+                android.net.NetworkCapabilities.NET_CAPABILITY_NOT_METERED)
+            list.add(ni)
+        }
         return object : NetworkInterfaceIterator {
             private var i = 0
             override fun hasNext() = i < list.size
@@ -316,40 +357,66 @@ class HashVpnVpnService :
         }
     }
 
-    private fun toLibboxInterface(
-        nif: java.net.NetworkInterface,
-        prop: Pair<android.net.LinkProperties,
-            android.net.NetworkCapabilities?>?,
-    ): NetworkInterface {
-        val ni = NetworkInterface()
-        ni.name = nif.name
-        ni.index = interfaceIndex(nif.name)
-        ni.mtu = nif.mtu
-        var flags = 0
-        if (nif.isUp) flags = flags or IFF_UP or IFF_RUNNING
-        if (nif.isLoopback) flags = flags or IFF_LOOPBACK
-        if (nif.isPointToPoint) flags = flags or IFF_POINTOPOINT
-        if (nif.supportsMulticast()) flags = flags or IFF_MULTICAST
-        ni.flags = flags
-        ni.type = when {
-            nif.isLoopback -> ARPHRD_LOOPBACK
-            nif.name.startsWith("wlan") -> ARPHRD_IEEE80211
-            else -> ARPHRD_ETHER
+    private fun connectivity(): android.net.ConnectivityManager =
+        getSystemService(Context.CONNECTIVITY_SERVICE)
+            as android.net.ConnectivityManager
+
+    // libbox learns the default network through this monitor —
+    // without it auto_detect_interface may never pick an outbound.
+    private var defaultIfaceListener: InterfaceUpdateListener? = null
+    private var defaultNetworkCallback: android.net.ConnectivityManager
+        .NetworkCallback? = null
+
+    override fun startDefaultInterfaceMonitor(
+        listener: InterfaceUpdateListener?) {
+        defaultIfaceListener = listener ?: return
+        reportDefaultInterface()
+        val cb = object : android.net.ConnectivityManager
+            .NetworkCallback() {
+            override fun onAvailable(network: android.net.Network) {
+                reportDefaultInterface()
+            }
+            override fun onCapabilitiesChanged(
+                network: android.net.Network,
+                caps: android.net.NetworkCapabilities) {
+                reportDefaultInterface()
+            }
+            override fun onLost(network: android.net.Network) {
+                reportDefaultInterface()
+            }
         }
-        ni.addresses = StringIteratorImpl(
-            java.util.Collections.list(nif.inetAddresses)
-                .mapNotNull { it.hostAddress })
-        val lp = prop?.first
-        val gw = lp?.routes
-            ?.firstOrNull { it.isDefaultRoute }
-            ?.gateway?.hostAddress
-        ni.gateway = StringIteratorImpl(listOfNotNull(gw))
-        ni.dnsServer = StringIteratorImpl(
-            lp?.dnsServers?.mapNotNull { it.hostAddress } ?: emptyList())
-        val nc = prop?.second
-        ni.metered = nc != null &&
-            !nc.hasCapability(android.net.NetworkCapabilities.NET_CAPABILITY_NOT_METERED)
-        return ni
+        defaultNetworkCallback = cb
+        try {
+            connectivity().registerDefaultNetworkCallback(cb)
+        } catch (e: Throwable) {
+            Log.w(TAG, "registerDefaultNetworkCallback failed", e)
+        }
+    }
+
+    override fun closeDefaultInterfaceMonitor(
+        listener: InterfaceUpdateListener?) {
+        defaultIfaceListener = null
+        defaultNetworkCallback?.let {
+            try {
+                connectivity().unregisterNetworkCallback(it)
+            } catch (e: Throwable) { /* already gone */ }
+        }
+        defaultNetworkCallback = null
+    }
+
+    private fun reportDefaultInterface() {
+        val l = defaultIfaceListener ?: return
+        val cm = connectivity()
+        val net = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+            cm.activeNetwork
+        } else null
+        val lp = net?.let { cm.getLinkProperties(it) }
+        val name = lp?.interfaceName
+        if (name.isNullOrEmpty() || name.startsWith("tun")) {
+            l.updateDefaultInterface("", -1, false, false)
+            return
+        }
+        l.updateDefaultInterface(name, interfaceIndex(name), false, false)
     }
 
     /// Interface index via Os.if_nametoindex, falling back to the
@@ -411,8 +478,6 @@ class HashVpnVpnService :
         cols: Int,
     ): ShellSession = error("shell unsupported")
 
-    override fun startDefaultInterfaceMonitor(listener: InterfaceUpdateListener?) {}
-    override fun closeDefaultInterfaceMonitor(listener: InterfaceUpdateListener?) {}
     override fun startNeighborMonitor(listener: NeighborUpdateListener?) {}
     override fun closeNeighborMonitor(listener: NeighborUpdateListener?) {}
     override fun registerMyInterface(name: String?) {}
