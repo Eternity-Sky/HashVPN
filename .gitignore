@@ -7,6 +7,9 @@
 # Rust
 **/target/
 
+# Vendored binaries (fetch via tool/fetch_singbox.ps1)
+vendor/
+
 # Flutter
 apps/flutter/.flutter-plugins
 apps/flutter/.flutter-plugins-dependencies

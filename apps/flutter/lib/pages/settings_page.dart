@@ -27,7 +27,11 @@ class _SettingsPageState extends State<SettingsPage> {
     try {
       final abi = await HashVpnCore.abiVersion();
       final ver = await HashVpnCore.coreVersion();
-      return 'core $ver (ABI $abi)';
+      final sb = await HashVpnCore.singboxInfo();
+      final sbVer = sb['found'] == true
+          ? sb['version'].toString().split('\n').first
+          : 'not found';
+      return 'core $ver (ABI $abi)\nsing-box $sbVer';
     } catch (e) {
       return 'core unavailable: ${e is CoreException ? e.code : e}';
     }

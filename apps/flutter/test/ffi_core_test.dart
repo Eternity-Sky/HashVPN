@@ -104,6 +104,60 @@ void main() {
     }, skip: !hasLib);
   });
 
+  group('sing-box engine session', () {
+    test('singbox info reports the pinned binary', () async {
+      final info = await HashVpnCore.singboxInfo();
+      expect(info['found'], isTrue);
+      expect(info['version'].toString(), contains('1.14.9'));
+    }, skip: !hasLib);
+
+    test('status is idle before connect', () async {
+      final st = await HashVpnCore.status();
+      expect(st['running'], isFalse);
+    }, skip: !hasLib);
+
+    test('latency probe returns real measurements or nulls', () async {
+      final catRaw = await HashVpnCore.nodesJson();
+      final cat = jsonDecode(catRaw) as Map<String, dynamic>;
+      final node = (cat['nodes'] as List).first as Map<String, dynamic>;
+      final r = await HashVpnCore.latency(jsonEncode(node));
+      // tcp_rtt_ms may be null if the server is unreachable — both
+      // keys must exist, values must be numbers or null (never fake).
+      expect(r.containsKey('tcp_rtt_ms'), isTrue);
+      expect(r.containsKey('proxy_rtt_ms'), isTrue);
+      expect(r['proxy_rtt_ms'], isNull); // no session running
+    }, skip: !hasLib);
+
+    test('REAL connect through first catalog node (mixed proxy)',
+        () async {
+      final catRaw = await HashVpnCore.nodesJson();
+      final cat = jsonDecode(catRaw) as Map<String, dynamic>;
+      final node = (cat['nodes'] as List).first as Map<String, dynamic>;
+      // This performs the full verified flow: config -> sing-box
+      // check -> spawn -> port wait -> real proxied HTTP request.
+      final res = await HashVpnCore.connect(jsonEncode(node),
+          mode: 'mixed');
+      expect(res['ok'], isTrue,
+          reason: 'connect failed: ${res['error']}');
+      expect(res['proxy_addr'].toString(), startsWith('127.0.0.1:'));
+
+      // Real traffic stats via Clash API.
+      await Future.delayed(const Duration(milliseconds: 500));
+      final st = await HashVpnCore.stats();
+      expect(st['running'], isTrue);
+      expect(st.containsKey('session_down'), isTrue);
+      expect(st.containsKey('down_bps'), isTrue);
+
+      // Logs are redacted strings.
+      final logs = await HashVpnCore.logs(20);
+      expect(logs, isA<List<String>>());
+
+      await HashVpnCore.disconnect();
+      final after = await HashVpnCore.status();
+      expect(after['running'], isFalse);
+    }, skip: !hasLib, timeout: const Timeout(Duration(minutes: 2)));
+  });
+
   group('service selection', () {
     test('debug factory returns mock only in debug builds', () {
       // flutter test runs with kDebugMode == true.

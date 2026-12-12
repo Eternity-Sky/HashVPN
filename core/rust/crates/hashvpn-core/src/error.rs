@@ -14,6 +14,12 @@ pub enum CoreError {
     #[error("sing-box config generation failed: {0}")]
     ConfigGeneration(String),
 
+    #[error("sing-box engine error: {0}")]
+    Engine(String),
+
+    #[error("sing-box binary not found")]
+    SingBoxMissing,
+
     #[error("serialization error: {0}")]
     Serialization(#[from] serde_json::Error),
 }

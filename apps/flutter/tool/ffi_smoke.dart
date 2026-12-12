@@ -1,6 +1,7 @@
 // CLI smoke test: proves Dart -> hashvpn_ffi.dll -> hashvpn-core works
 // outside the Flutter engine too. Run from apps/flutter:
 //   dart run tool/ffi_smoke.dart
+// ignore_for_file: avoid_print
 import 'dart:convert';
 
 import 'package:hashvpn/core/hashvpn_core.dart';

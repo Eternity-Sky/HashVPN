@@ -104,6 +104,15 @@ class HashVpnCore {
     return Isolate.run(() => computation(_bind(_open(path))));
   }
 
+  /// Like [_run] but decodes the JSON result into a Map.
+  static Future<Map<String, dynamic>> _runJson(
+          Pointer<Utf8> Function(_Lib lib) f) =>
+      _run((lib) {
+        final raw = _consume(lib, f(lib));
+        final decoded = jsonDecode(raw);
+        return decoded is Map<String, dynamic> ? decoded : <String, dynamic>{};
+      });
+
   // ---------- public API (all async, worker isolate) ----------
 
   /// ABI contract version; throws [CoreException] on mismatch.
@@ -174,6 +183,70 @@ class HashVpnCore {
         }
       });
 
+  // ---------- sing-box engine session (Phase 4) ----------
+
+  /// sing-box binary probe: {"found":bool,"version":string?}.
+  static Future<Map<String, dynamic>> singboxInfo() =>
+      _runJson((lib) => lib.singboxInfo());
+
+  /// Start a verified proxy session for [nodeJson].
+  /// [mode] is "mixed" (local 127.0.0.1 proxy, Phase 4 dev mode) or
+  /// "tun" (full tunnel, needs privileges).
+  /// BLOCKS until the proxy passes a real request check — can take
+  /// tens of seconds on a slow node. Always call via this async API.
+  /// Returns SessionStats-shaped JSON with "ok":true.
+  static Future<Map<String, dynamic>> connect(
+    String nodeJson, {
+    String mode = 'mixed',
+  }) =>
+      _runJson((lib) {
+        final pn = nodeJson.toNativeUtf8();
+        final po = '{"mode":"$mode"}'.toNativeUtf8();
+        try {
+          return lib.connect(pn, po);
+        } finally {
+          calloc.free(pn);
+          calloc.free(po);
+        }
+      });
+
+  /// Stop the sing-box session and clean up.
+  static Future<Map<String, dynamic>> disconnect() =>
+      _runJson((lib) => lib.disconnect());
+
+  /// Point-in-time status (no network I/O).
+  static Future<Map<String, dynamic>> status() =>
+      _runJson((lib) => lib.status());
+
+  /// Poll Clash API for real traffic counters + rates.
+  /// Call ~1/second while connected.
+  static Future<Map<String, dynamic>> stats() =>
+      _runJson((lib) => lib.stats());
+
+  /// Recent sing-box log lines (redacted), newest last.
+  static Future<List<String>> logs([int n = 100]) => _run((lib) {
+        final raw = _consume(lib, lib.logs(n));
+        final decoded = jsonDecode(raw);
+        if (decoded is Map<String, dynamic>) {
+          return (decoded['lines'] as List? ?? const [])
+              .map((e) => e.toString())
+              .toList();
+        }
+        return const <String>[];
+      });
+
+  /// Latency probe: {"tcp_rtt_ms":int?,"proxy_rtt_ms":int?}.
+  /// proxy_rtt_ms is null unless a session is running.
+  static Future<Map<String, dynamic>> latency(String nodeJson) =>
+      _runJson((lib) {
+        final p = nodeJson.toNativeUtf8();
+        try {
+          return lib.latency(p);
+        } finally {
+          calloc.free(p);
+        }
+      });
+
   // ---------- helpers (run inside worker isolate) ----------
 
   static _Lib _bind(DynamicLibrary lib) => _Lib(lib);
@@ -239,4 +312,26 @@ class _Lib {
   late final int Function(Pointer<Utf8>) configSanityCheck =
       _lib.lookupFunction<Int32 Function(Pointer<Utf8>),
           int Function(Pointer<Utf8>)>('hashvpn_config_sanity_check');
+  late final Pointer<Utf8> Function() singboxInfo = _lib.lookupFunction<
+      Pointer<Utf8> Function(), Pointer<Utf8> Function()>(
+      'hashvpn_singbox_info');
+  late final Pointer<Utf8> Function(Pointer<Utf8>, Pointer<Utf8>) connect =
+      _lib.lookupFunction<Pointer<Utf8> Function(Pointer<Utf8>, Pointer<Utf8>),
+          Pointer<Utf8> Function(Pointer<Utf8>, Pointer<Utf8>)>(
+          'hashvpn_connect');
+  late final Pointer<Utf8> Function() disconnect = _lib.lookupFunction<
+      Pointer<Utf8> Function(), Pointer<Utf8> Function()>(
+      'hashvpn_disconnect');
+  late final Pointer<Utf8> Function() status = _lib.lookupFunction<
+      Pointer<Utf8> Function(), Pointer<Utf8> Function()>(
+      'hashvpn_status');
+  late final Pointer<Utf8> Function() stats = _lib.lookupFunction<
+      Pointer<Utf8> Function(), Pointer<Utf8> Function()>(
+      'hashvpn_stats');
+  late final Pointer<Utf8> Function(int) logs = _lib.lookupFunction<
+      Pointer<Utf8> Function(Int32), Pointer<Utf8> Function(int)>(
+      'hashvpn_logs');
+  late final Pointer<Utf8> Function(Pointer<Utf8>) latency = _lib.lookupFunction<
+      Pointer<Utf8> Function(Pointer<Utf8>),
+      Pointer<Utf8> Function(Pointer<Utf8>)>('hashvpn_latency');
 }

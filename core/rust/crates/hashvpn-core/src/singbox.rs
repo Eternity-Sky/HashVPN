@@ -4,60 +4,89 @@ use serde_json::{json, Map, Value};
 use crate::error::{CoreError, Result};
 use crate::nodes::{NodeConfig, TransportConfig};
 
+/// How HashVPN exposes the proxy to the OS / apps.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ProxyMode {
+    /// Full-tunnel TUN (Phase 4.4+). Requires privileges.
+    Tun,
+    /// Local mixed (HTTP+SOCKS) inbound on 127.0.0.1 — dev/verification
+    /// mode, never exposed to the LAN.
+    Mixed,
+}
+
+impl Default for ProxyMode {
+    fn default() -> Self {
+        Self::Tun
+    }
+}
+
 /// Platform-specific tunables for the generated sing-box config.
 /// Desktop defaults work as-is; mobile platforms override the tun
 /// interface handling via their native tunnel layer.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct ConfigOverrides {
+    /// "tun" or "mixed". Mixed is for local-proxy development mode.
+    pub mode: ProxyMode,
     /// TUN interface name ("" = sing-box default).
     pub tun_interface_name: String,
-    /// DNS servers used inside the tunnel. First entry becomes `final`.
+    /// Mixed inbound port (must already be allocated by caller).
+    pub mixed_listen_port: u16,
+    /// Remote DNS server URLs, e.g. "https://1.1.1.1/dns-query".
     pub dns_servers: Vec<String>,
     /// sing-box log level.
     pub log_level: String,
-    /// Clash API endpoint for traffic stats, e.g. "127.0.0.1:9090".
-    /// Empty disables the API inbound.
-    pub clash_api_address: String,
+    /// Clash API listen address "127.0.0.1:port". Empty disables it.
+    /// ALWAYS localhost-only with a random secret (see engine::manager).
+    pub clash_api_listen: String,
+    /// Clash API bearer secret.
+    pub clash_api_secret: String,
 }
 
 impl Default for ConfigOverrides {
     fn default() -> Self {
         Self {
+            mode: ProxyMode::Tun,
             tun_interface_name: "hashvpn0".into(),
-            dns_servers: vec!["https://1.1.1.1/dns-query".into(), "local".into()],
+            mixed_listen_port: 0,
+            // Domain-based DoH: IP-literal DoH (e://1.1.1.1) fails the
+            // TLS handshake inside sing-box's DNS client; a real
+            // hostname gives a valid SNI/cert chain.
+            dns_servers: vec!["https://dns.google/dns-query".into()],
             log_level: "warn".into(),
-            clash_api_address: String::new(),
+            clash_api_listen: String::new(),
+            clash_api_secret: String::new(),
         }
     }
 }
 
-/// Generate a complete sing-box configuration (legacy-compatible JSON
-/// format, supported by sing-box 1.11+/1.12+ builds) for `node`.
+/// Generate a complete sing-box configuration for `node`.
 ///
-/// The returned value MUST be validated by sing-box itself
-/// (`sing-box check -c config.json`) on the platform side before use —
-/// structural generation here is not a substitute for core validation.
+/// Targets the sing-box **1.14.x** config format:
+/// - new DNS server format (`type`-tagged servers)
+/// - `experimental.clash_api` (not an inbound anymore)
+/// - `route.default_domain_resolver` (required since 1.12)
+///
+/// The returned value MUST be validated by `sing-box check` on the
+/// platform side before use — generation here is not a substitute.
 pub fn generate_config(node: &NodeConfig) -> Result<Value> {
     generate_config_with(node, &ConfigOverrides::default())
 }
 
 pub fn generate_config_with(node: &NodeConfig, ov: &ConfigOverrides) -> Result<Value> {
     node.validate()?;
-
-    let mut inbounds = vec![tun_inbound(ov)];
-    if !ov.clash_api_address.is_empty() {
-        inbounds.push(json!({
-            "type": "clash_api",
-            "tag": "clash-api",
-            "listen": ov.clash_api_address,
-        }));
+    if ov.mode == ProxyMode::Mixed && ov.mixed_listen_port == 0 {
+        return Err(CoreError::ConfigGeneration(
+            "mixed mode requires mixed_listen_port".into(),
+        ));
     }
 
-    let dns = dns_section(&ov.dns_servers);
+    let inbounds = inbounds_section(node, ov)?;
+    let dns = dns_section(node, &ov.dns_servers)?;
     let outbound = vless_outbound(node)?;
 
-    let config = json!({
+    let mut config = json!({
         "log": {
             "level": ov.log_level,
             "timestamp": true,
@@ -70,17 +99,61 @@ pub fn generate_config_with(node: &NodeConfig, ov: &ConfigOverrides) -> Result<V
             { "type": "block", "tag": "block" },
         ],
         "route": {
+            "default_domain_resolver": "local",
             "rules": [
                 { "action": "sniff" },
-                { "protocol": "dns", "action": "hijack-dns" },
             ],
             "final": "proxy",
             "auto_detect_interface": true,
         },
     });
 
+    if !ov.clash_api_listen.is_empty() {
+        // Parse "127.0.0.1:19090" — refuse anything non-loopback.
+        let (host, port) = ov
+            .clash_api_listen
+            .rsplit_once(':')
+            .ok_or_else(|| {
+                CoreError::ConfigGeneration(
+                    "clash_api_listen must be host:port".into(),
+                )
+            })?;
+        if host != "127.0.0.1" && host != "localhost" && host != "::1" {
+            return Err(CoreError::ConfigGeneration(format!(
+                "clash_api must be loopback-only, got '{}'",
+                host
+            )));
+        }
+        let obj = config.as_object_mut().unwrap();
+        obj.insert(
+            "experimental".into(),
+            json!({
+                "clash_api": {
+                    "external_controller": ov.clash_api_listen,
+                    "secret": ov.clash_api_secret,
+                }
+            }),
+        );
+        let _ = port;
+    }
+
     validate_config(&config)?;
     Ok(config)
+}
+
+fn inbounds_section(node: &NodeConfig, ov: &ConfigOverrides) -> Result<Vec<Value>> {
+    match ov.mode {
+        ProxyMode::Tun => Ok(vec![tun_inbound(ov)]),
+        ProxyMode::Mixed => {
+            let _ = node;
+            Ok(vec![json!({
+                "type": "mixed",
+                "tag": "mixed-in",
+                "listen": "127.0.0.1",
+                "listen_port": ov.mixed_listen_port,
+            })])
+        }
+    }
 }
 
 fn tun_inbound(ov: &ConfigOverrides) -> Value {
@@ -92,47 +165,82 @@ fn tun_inbound(ov: &ConfigOverrides) -> Value {
         "mtu": 9000,
         "auto_route": true,
         "strict_route": true,
-        "stack": "mixed",
     });
     if let Some(obj) = tun.as_object_mut() {
         if ov.tun_interface_name.is_empty() {
             obj.remove("interface_name");
         }
+        // "stack" is deprecated as of sing-box 1.15; omit it so the
+        // config keeps working across the pin upgrade.
     }
     tun
 }
 
-fn dns_section(servers: &[String]) -> Value {
-    // Legacy dns format: server entries + final. Remote DNS must detour
-    // through the proxy so lookups don't leak or loop.
-    let entries: Vec<Value> = servers
-        .iter()
-        .enumerate()
-        .map(|(i, s)| {
-            if s == "local" {
-                json!({ "tag": format!("dns-{i}"), "address": "local" })
+/// sing-box 1.12+ DNS server format. `local` entries map to the
+/// system resolver; URL-ish entries map by scheme.
+fn dns_server_entry(addr: &str, tag: &str, detour: Option<&str>) -> Value {
+    let mut e = Map::new();
+    e.insert("tag".into(), json!(tag));
+    let (ty, server) = match addr.split_once("://") {
+        Some((scheme, rest)) => {
+            let (host, _path) = rest.split_once('/').unwrap_or((rest, ""));
+            let ty = match scheme {
+                "https" => "https",
+                "tls" => "tls",
+                "quic" => "quic",
+                "h3" => "h3",
+                "tcp" => "tcp",
+                "udp" => "udp",
+                "dhcp" => "dhcp",
+                other => other,
+            };
+            (ty, host.to_string())
+        }
+        None => {
+            if addr == "local" {
+                ("local", String::new())
             } else {
-                json!({
-                    "tag": format!("dns-{i}"),
-                    "address": s,
-                    "detour": "proxy",
-                })
+                ("udp", addr.to_string())
             }
-        })
-        .collect();
-    let final_tag = entries
-        .last()
-        .and_then(|e| e.get("tag"))
-        .and_then(|t| t.as_str())
-        .unwrap_or("dns-0")
-        .to_string();
-    json!({
+        }
+    };
+    e.insert("type".into(), json!(ty));
+    if !server.is_empty() {
+        e.insert("server".into(), json!(server));
+    }
+    if let Some(d) = detour {
+        e.insert("detour".into(), json!(d));
+    }
+    Value::Object(e)
+}
+
+fn dns_section(node: &NodeConfig, servers: &[String]) -> Result<Value> {
+    // First entry is the local/system resolver used for bootstrap
+    // (resolving the proxy server's own domain) and referenced by
+    // route.default_domain_resolver.
+    let mut entries = vec![json!({ "type": "local", "tag": "local" })];
+    for (i, s) in servers.iter().enumerate() {
+        entries.push(dns_server_entry(s, &format!("remote-{i}"), Some("proxy")));
+    }
+    let final_tag = format!("remote-{}", servers.len().saturating_sub(1));
+    let mut rules = Vec::new();
+    // Resolve the proxy server's own domain via the local resolver —
+    // otherwise DNS would have to go through the proxy that needs the
+    // resolution first (bootstrap loop).
+    if !node.server.is_empty()
+        && node.server.parse::<std::net::IpAddr>().is_err()
+    {
+        rules.push(json!({
+            "domain": [node.server],
+            "server": "local",
+        }));
+    }
+    Ok(json!({
         "servers": entries,
-        "rules": [],
-        "final": final_tag,
+        "rules": rules,
+        "final": if servers.is_empty() { "local" } else { final_tag.as_str() },
         "strategy": "prefer_ipv4",
-        "independent_cache": true,
-    })
+    }))
 }
 
 fn vless_outbound(node: &NodeConfig) -> Result<Value> {
@@ -294,6 +402,11 @@ fn validate_config(config: &Value) -> Result<()> {
     Ok(())
 }
 
+/// Public wrapper for manager-side pre-flight checks.
+pub fn validate_config_pub(config: &Value) -> Result<()> {
+    validate_config(config)
+}
+
 /// Serialize a config to pretty JSON string for transport to
 /// platform layers.
 pub fn config_to_json(config: &Value) -> Result<String> {
@@ -349,6 +462,7 @@ mod tests {
         assert_eq!(proxy["flow"], "xtls-rprx-vision");
         assert_eq!(cfg["inbounds"][0]["type"], "tun");
         assert_eq!(cfg["route"]["final"], "proxy");
+        assert_eq!(cfg["route"]["default_domain_resolver"], "local");
     }
 
     #[test]
@@ -396,6 +510,43 @@ mod tests {
             .unwrap();
         assert_eq!(proxy["transport"]["type"], "ws");
         assert_eq!(proxy["transport"]["path"], "/ws");
+    }
+
+    #[test]
+    fn mixed_mode_generates_localhost_inbound() {
+        let ov = ConfigOverrides {
+            mode: ProxyMode::Mixed,
+            mixed_listen_port: 17890,
+            clash_api_listen: "127.0.0.1:19090".into(),
+            clash_api_secret: "s3cret".into(),
+            ..Default::default()
+        };
+        let cfg = generate_config_with(&reality_node(), &ov).unwrap();
+        assert_eq!(cfg["inbounds"][0]["type"], "mixed");
+        assert_eq!(cfg["inbounds"][0]["listen"], "127.0.0.1");
+        assert_eq!(cfg["inbounds"][0]["listen_port"], 17890);
+        assert_eq!(
+            cfg["experimental"]["clash_api"]["external_controller"],
+            "127.0.0.1:19090"
+        );
+        assert_eq!(cfg["experimental"]["clash_api"]["secret"], "s3cret");
+        // DNS uses the new typed-server format
+        assert_eq!(cfg["dns"]["servers"][0]["type"], "local");
+        assert_eq!(cfg["dns"]["servers"][1]["type"], "https");
+        // bootstrap rule resolves the proxy server via local DNS
+        assert_eq!(cfg["dns"]["rules"][0]["server"], "local");
+    }
+
+    #[test]
+    fn clash_api_rejects_non_loopback() {
+        let ov = ConfigOverrides {
+            mode: ProxyMode::Mixed,
+            mixed_listen_port: 1,
+            clash_api_listen: "0.0.0.0:9090".into(),
+            clash_api_secret: "x".into(),
+            ..Default::default()
+        };
+        assert!(generate_config_with(&reality_node(), &ov).is_err());
     }
 
     #[test]

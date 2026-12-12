@@ -23,7 +23,10 @@
 
 use std::ffi::{CStr, CString};
 use std::os::raw::{c_char, c_int};
+use std::sync::Mutex;
 
+use hashvpn_core::engine::SingBoxManager;
+use hashvpn_core::singbox::ProxyMode;
 use hashvpn_core::{nodes, singbox, vless_uri, NodeCatalog, NodeConfig};
 
 /// ABI contract version. Bump on any breaking signature/semantics change.
@@ -57,6 +60,8 @@ fn err_from_core(e: hashvpn_core::CoreError) -> *mut c_char {
         hashvpn_core::CoreError::VlessParse(_) => "parse",
         hashvpn_core::CoreError::Catalog(_) => "catalog",
         hashvpn_core::CoreError::ConfigGeneration(_) => "generation",
+        hashvpn_core::CoreError::Engine(_) => "engine",
+        hashvpn_core::CoreError::SingBoxMissing => "singbox_missing",
         hashvpn_core::CoreError::Serialization(_) => "internal",
     };
     error_json(code, &e.to_string())
@@ -179,6 +184,142 @@ pub unsafe extern "C" fn hashvpn_config_sanity_check(config_json: *const c_char)
             .map(|a| a.iter().any(|o| o["tag"] == "proxy"))
             .unwrap_or(false);
     if ok { 1 } else { 0 }
+}
+
+// ---- sing-box engine session (Phase 4) ----
+//
+// One global manager guards the single sing-box child process.
+// `hashvpn_connect` BLOCKS until the proxy is verified (or fails);
+// callers on latency-sensitive threads must offload it.
+
+static MANAGER: Mutex<Option<SingBoxManager>> = Mutex::new(None);
+
+fn with_manager<F, T>(f: F) -> std::result::Result<T, *mut c_char>
+where
+    F: FnOnce(&SingBoxManager) -> hashvpn_core::Result<T>,
+{
+    let mut slot = MANAGER.lock().unwrap();
+    if slot.is_none() {
+        match SingBoxManager::new() {
+            Ok(m) => *slot = Some(m),
+            Err(e) => return Err(err_from_core(e)),
+        }
+    }
+    let m = slot.as_ref().unwrap();
+    f(m).map_err(err_from_core)
+}
+
+/// sing-box binary info: {found, version, path?}.
+#[no_mangle]
+pub extern "C" fn hashvpn_singbox_info() -> *mut c_char {
+    match SingBoxManager::new() {
+        Ok(m) => ok_json(&serde_json::json!({
+            "found": true,
+            "version": m.exe_version(),
+        })),
+        Err(_) => ok_json(&serde_json::json!({
+            "found": false,
+            "version": null,
+        })),
+    }
+}
+
+/// Connect through a node. `options_json` may contain
+/// {"mode":"mixed"|"tun"} (default "mixed").
+/// Blocks until the local proxy is verified — can take seconds.
+/// Returns the SessionStats JSON plus "ok":true, or {"error": ...}.
+#[no_mangle]
+pub unsafe extern "C" fn hashvpn_connect(
+    node_json: *const c_char,
+    options_json: *const c_char,
+) -> *mut c_char {
+    let s = match cstr_to_str(node_json) {
+        Ok(s) => s,
+        Err(e) => return error_json("connect", &e),
+    };
+    let node: NodeConfig = match serde_json::from_str(s) {
+        Ok(n) => n,
+        Err(e) => return error_json("connect", &e.to_string()),
+    };
+    let mode = if options_json.is_null() {
+        ProxyMode::Mixed
+    } else {
+        match cstr_to_str(options_json)
+            .ok()
+            .and_then(|raw| serde_json::from_str::<serde_json::Value>(raw).ok())
+            .and_then(|v| v.get("mode").and_then(|m| m.as_str()).map(|s| s.to_string()))
+            .as_deref()
+        {
+            Some("tun") => ProxyMode::Tun,
+            _ => ProxyMode::Mixed,
+        }
+    };
+    match with_manager(|m| {
+        m.start(&node, mode)?;
+        Ok(m.status())
+    }) {
+        Ok(st) => {
+            let mut v = serde_json::to_value(&st).unwrap_or_else(|_| serde_json::json!({}));
+            v["ok"] = serde_json::json!(true);
+            to_cstring(&v)
+        }
+        Err(ptr) => ptr,
+    }
+}
+
+/// Disconnect: kill sing-box, release ports, remove config.
+#[no_mangle]
+pub extern "C" fn hashvpn_disconnect() -> *mut c_char {
+    match with_manager(|m| m.stop()) {
+        Ok(()) => ok_json(&serde_json::json!({ "ok": true })),
+        Err(e) => e,
+    }
+}
+
+/// Point-in-time status (does NOT hit the network).
+#[no_mangle]
+pub extern "C" fn hashvpn_status() -> *mut c_char {
+    match with_manager(|m| Ok(m.status())) {
+        Ok(st) => ok_json(&st),
+        Err(e) => e,
+    }
+}
+
+/// Poll Clash API traffic + rates. Call ~1/second while connected.
+#[no_mangle]
+pub extern "C" fn hashvpn_stats() -> *mut c_char {
+    match with_manager(|m| Ok(m.poll_stats())) {
+        Ok(st) => ok_json(&st),
+        Err(e) => e,
+    }
+}
+
+/// Recent sing-box log lines (already redacted), newest last.
+#[no_mangle]
+pub unsafe extern "C" fn hashvpn_logs(n: c_int) -> *mut c_char {
+    let count = if n <= 0 { 100 } else { n as usize };
+    match with_manager(|m| Ok(m.logs(count))) {
+        Ok(lines) => ok_json(&serde_json::json!({ "lines": lines })),
+        Err(e) => e,
+    }
+}
+
+/// Latency probe: {"tcp_rtt_ms":..,"proxy_rtt_ms":..}. proxy_rtt_ms is
+/// null unless a session is running (measured via real CONNECT).
+#[no_mangle]
+pub unsafe extern "C" fn hashvpn_latency(node_json: *const c_char) -> *mut c_char {
+    let s = match cstr_to_str(node_json) {
+        Ok(s) => s,
+        Err(e) => return error_json("latency", &e),
+    };
+    let node: NodeConfig = match serde_json::from_str(s) {
+        Ok(n) => n,
+        Err(e) => return error_json("latency", &e.to_string()),
+    };
+    match with_manager(|m| m.latency(&node)) {
+        Ok(v) => to_cstring(&v),
+        Err(ptr) => ptr,
+    }
 }
 
 /// Free a string returned by any `hashvpn_*` function that returns
