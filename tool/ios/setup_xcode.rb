@@ -53,9 +53,9 @@ ext.build_configurations.each do |c|
 end
 
 # --- Libbox.xcframework: link into both targets, embed once in Runner ---
-frameworks_group = project.main_group.children.find { |c| c.display_name == 'Frameworks' } ||
-                   project.main_group.new_group('Frameworks', 'Frameworks')
-fw_ref = frameworks_group.new_reference('Libbox.xcframework')
+# Path is relative to ios/ (main_group) — keep the Frameworks/ prefix or
+# Xcode resolves the ref to ios/Libbox.xcframework and the build fails.
+fw_ref = project.main_group.new_reference('Frameworks/Libbox.xcframework')
 fw_ref.last_known_file_type = 'wrapper.xcframework'
 ext.frameworks_build_phase.add_file_reference(fw_ref)
 runner.frameworks_build_phase.add_file_reference(fw_ref)
