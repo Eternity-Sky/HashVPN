@@ -155,6 +155,15 @@ void main() {
     );
   }
 
+  // --- UIKit: libbox references UIDevice (device model in reports) ----------
+  // The PacketTunnel extension does not link UIKit implicitly, so add the
+  // system framework to both targets' Frameworks phases.
+  _ensureSystemFramework(
+    pbx,
+    name: 'UIKit.framework',
+    targetIds: [runnerId, targetId],
+  );
+
   pbxFile.writeAsStringSync(pbx.text);
   stdout.writeln('updated ${pbxFile.path}');
 }
@@ -434,6 +443,40 @@ String _groupId(PbxProject pbx, String? path) {
     }
   }
   throw StateError('Group $path not found');
+}
+
+/// Finds or creates an SDKROOT system-framework PBXFileReference and links
+/// it into each target's Frameworks phase.
+void _ensureSystemFramework(
+  PbxProject pbx, {
+  required String name,
+  required List<String> targetIds,
+}) {
+  var refId = RegExp(
+    '(\\w{24}) /\\* ${RegExp.escape(name)} \\*/ = \\{isa = PBXFileReference;[^}]*path = System/Library/Frameworks/${RegExp.escape(name)};',
+  ).firstMatch(pbx.text)?.group(1);
+  if (refId == null) {
+    refId = pbx.newId();
+    pbx.addObjects(
+      'PBXFileReference',
+      '\t\t$refId /* $name */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = $name; path = System/Library/Frameworks/$name; sourceTree = SDKROOT; };\n',
+    );
+    pbx.addToList(
+      pbx.project['mainGroup']! as String,
+      'children',
+      '$refId /* $name */,',
+    );
+  }
+  for (final targetId in targetIds) {
+    _ensureBuildFile(
+      pbx,
+      objectId: targetId,
+      phaseIsa: 'PBXFrameworksBuildPhase',
+      fileRefId: refId,
+      comment: '$name in Frameworks',
+      key: name,
+    );
+  }
 }
 
 void _ensureFileInGroup(PbxProject pbx, {required String groupPath, required String filePath}) {

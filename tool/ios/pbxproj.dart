@@ -135,7 +135,7 @@ class PbxProject {
     final (start, end) = _objectRange(id);
     final body = text.substring(start, end);
     final existing = RegExp(
-      '\\n\\t\\t\\t\\t${RegExp.escape(key)} = [^\\n]*;',
+      '\\r?\\n\\t\\t\\t\\t${RegExp.escape(key)} = [^\\n]*;',
     ).firstMatch(body);
     final line = '$eol\t\t\t\t$key = $rawValue;';
     if (existing != null) {
@@ -153,7 +153,7 @@ class PbxProject {
     final (start, end) = _objectRange(id);
     final body = text.substring(start, end);
     final existing = RegExp(
-      '\\n\\t\\t\\t\\t${RegExp.escape(key)} = [^\\n]*;',
+      '\\r?\\n\\t\\t\\t\\t${RegExp.escape(key)} = [^\\n]*;',
     ).firstMatch(body);
     final line = '$eol\t\t\t\t$key = ${quote(value)};';
     if (existing != null) {
