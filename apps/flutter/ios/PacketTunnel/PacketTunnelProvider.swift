@@ -20,10 +20,11 @@ class PacketTunnelProvider: NEPacketTunnelProvider {
     private var platformInterface: HashVpnPlatformInterface!
     private var tunnelOptions: [String: NSObject] = [:]
     private var serviceStopped = false
+    /// Set while re-applying tunnel network settings so libbox does not
+    /// treat the reassert as a route change.
+    var reasserting = false
 
     override init() {
-        LibboxPrepareCrashSignalHandlers()
-        LibboxReinstallCrashSignalHandlers()
         super.init()
     }
 
@@ -175,14 +176,34 @@ class PacketTunnelProvider: NEPacketTunnelProvider {
 }
 
 /// Bridges the synchronous libbox PlatformInterface callbacks into the
-/// async NEPacketTunnelProvider APIs.
-func runBlocking<T>(_ work: @escaping () async throws -> T) throws -> T {
+/// async NEPacketTunnelProvider APIs (ported from sing-box-for-apple).
+func runBlocking<T>(_ block: @escaping () async -> T) -> T {
     let semaphore = DispatchSemaphore(value: 0)
-    var result: Result<T, Error>?
-    Task {
-        result = await Result { try await work() }
+    let box = ResultBox<T>()
+    Task.detached(priority: .userInitiated) {
+        box.value = await block()
         semaphore.signal()
     }
     semaphore.wait()
-    return try result!.get()
+    return box.value!
+}
+
+func runBlocking<T>(_ block: @escaping () async throws -> T) throws -> T {
+    let semaphore = DispatchSemaphore(value: 0)
+    let box = ResultBox<T>()
+    Task.detached(priority: .userInitiated) {
+        do {
+            box.result = .success(try await block())
+        } catch {
+            box.result = .failure(error)
+        }
+        semaphore.signal()
+    }
+    semaphore.wait()
+    return try box.result!.get()
+}
+
+private final class ResultBox<T>: @unchecked Sendable {
+    var value: T?
+    var result: Result<T, Error>?
 }

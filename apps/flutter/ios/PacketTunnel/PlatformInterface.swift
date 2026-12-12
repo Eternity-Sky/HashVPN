@@ -46,38 +46,32 @@ final class HashVpnPlatformInterface: NSObject,
         }
 
         let settings = NEPacketTunnelNetworkSettings(tunnelRemoteAddress: "127.0.0.1")
-        settings.mtu = NSNumber(value: options.getMTU())
-
-        var ipv4Address: [String] = []
-        var ipv4Mask: [String] = []
-        var ipv4AddressPrefixes: [any LibboxRoutePrefixProtocol] = []
-        let ipv4AddressIterator = options.getInet4Address()!
-        while ipv4AddressIterator.hasNext() {
-            let prefix = ipv4AddressIterator.next()!
-            ipv4Address.append(prefix.address())
-            ipv4Mask.append(prefix.mask())
-            ipv4AddressPrefixes.append(prefix)
-        }
-
-        var ipv6Address: [String] = []
-        var ipv6Prefixes: [NSNumber] = []
-        let ipv6AddressIterator = options.getInet6Address()!
-        while ipv6AddressIterator.hasNext() {
-            let prefix = ipv6AddressIterator.next()!
-            ipv6Address.append(prefix.address())
-            ipv6Prefixes.append(NSNumber(value: prefix.prefix()))
-        }
 
         if options.getAutoRoute() {
+            settings.mtu = NSNumber(value: options.getMTU())
+
             var dnsSettings: NEDNSSettings?
-            if options.getDNSMode()!.value != LibboxDNSModeDisabled {
-                let dnsServerIterator = try options.getDNSServerAddress()
+            if let dnsMode = options.getDNSMode(), dnsMode.value != LibboxDNSModeDisabled {
                 var dnsServers: [String] = []
-                while dnsServerIterator.hasNext() {
-                    dnsServers.append(dnsServerIterator.next())
+                if let dnsServerIterator = try options.getDNSServerAddress() {
+                    while dnsServerIterator.hasNext() {
+                        if let server = dnsServerIterator.next() {
+                            dnsServers.append(server)
+                        }
+                    }
                 }
                 if !dnsServers.isEmpty {
                     dnsSettings = NEDNSSettings(servers: dnsServers)
+                }
+            }
+
+            var ipv4Address: [String] = []
+            var ipv4Mask: [String] = []
+            if let ipv4AddressIterator = options.getInet4Address() {
+                while ipv4AddressIterator.hasNext() {
+                    guard let prefix = ipv4AddressIterator.next() else { continue }
+                    ipv4Address.append(prefix.address())
+                    ipv4Mask.append(prefix.mask())
                 }
             }
 
@@ -85,52 +79,64 @@ final class HashVpnPlatformInterface: NSObject,
             var ipv4Routes: [NEIPv4Route] = []
             var ipv4ExcludeRoutes: [NEIPv4Route] = []
 
-            let inet4RouteAddressIterator = options.getInet4RouteAddress()!
-            if inet4RouteAddressIterator.hasNext() {
+            if let inet4RouteAddressIterator = options.getInet4RouteAddress() {
                 while inet4RouteAddressIterator.hasNext() {
-                    let routePrefix = inet4RouteAddressIterator.next()!
+                    guard let routePrefix = inet4RouteAddressIterator.next() else { continue }
                     ipv4Routes.append(NEIPv4Route(
                         destinationAddress: routePrefix.address(),
                         subnetMask: routePrefix.mask()))
                 }
-            } else {
+            }
+            if ipv4Routes.isEmpty {
                 ipv4Routes.append(.default())
             }
 
-            let inet4RouteExcludeAddressIterator = options.getInet4RouteExcludeAddress()!
-            while inet4RouteExcludeAddressIterator.hasNext() {
-                let routePrefix = inet4RouteExcludeAddressIterator.next()!
-                ipv4ExcludeRoutes.append(NEIPv4Route(
-                    destinationAddress: routePrefix.address(),
-                    subnetMask: routePrefix.mask()))
+            if let inet4RouteExcludeAddressIterator = options.getInet4RouteExcludeAddress() {
+                while inet4RouteExcludeAddressIterator.hasNext() {
+                    guard let routePrefix = inet4RouteExcludeAddressIterator.next() else { continue }
+                    ipv4ExcludeRoutes.append(NEIPv4Route(
+                        destinationAddress: routePrefix.address(),
+                        subnetMask: routePrefix.mask()))
+                }
             }
 
             ipv4Settings.includedRoutes = ipv4Routes
             ipv4Settings.excludedRoutes = ipv4ExcludeRoutes
             settings.ipv4Settings = ipv4Settings
 
+            var ipv6Address: [String] = []
+            var ipv6Prefixes: [NSNumber] = []
+            if let ipv6AddressIterator = options.getInet6Address() {
+                while ipv6AddressIterator.hasNext() {
+                    guard let prefix = ipv6AddressIterator.next() else { continue }
+                    ipv6Address.append(prefix.address())
+                    ipv6Prefixes.append(NSNumber(value: prefix.prefix()))
+                }
+            }
+
             let ipv6Settings = NEIPv6Settings(addresses: ipv6Address, networkPrefixLengths: ipv6Prefixes)
             var ipv6Routes: [NEIPv6Route] = []
             var ipv6ExcludeRoutes: [NEIPv6Route] = []
 
-            let inet6RouteAddressIterator = options.getInet6RouteAddress()!
-            if inet6RouteAddressIterator.hasNext() {
+            if let inet6RouteAddressIterator = options.getInet6RouteAddress() {
                 while inet6RouteAddressIterator.hasNext() {
-                    let routePrefix = inet6RouteAddressIterator.next()!
+                    guard let routePrefix = inet6RouteAddressIterator.next() else { continue }
                     ipv6Routes.append(NEIPv6Route(
                         destinationAddress: routePrefix.address(),
                         networkPrefixLength: NSNumber(value: routePrefix.prefix())))
                 }
-            } else {
+            }
+            if ipv6Routes.isEmpty {
                 ipv6Routes.append(.default())
             }
 
-            let inet6RouteExcludeAddressIterator = options.getInet6RouteExcludeAddress()!
-            while inet6RouteExcludeAddressIterator.hasNext() {
-                let routePrefix = inet6RouteExcludeAddressIterator.next()!
-                ipv6ExcludeRoutes.append(NEIPv6Route(
-                    destinationAddress: routePrefix.address(),
-                    networkPrefixLength: NSNumber(value: routePrefix.prefix())))
+            if let inet6RouteExcludeAddressIterator = options.getInet6RouteExcludeAddress() {
+                while inet6RouteExcludeAddressIterator.hasNext() {
+                    guard let routePrefix = inet6RouteExcludeAddressIterator.next() else { continue }
+                    ipv6ExcludeRoutes.append(NEIPv6Route(
+                        destinationAddress: routePrefix.address(),
+                        networkPrefixLength: NSNumber(value: routePrefix.prefix())))
+                }
             }
 
             ipv6Settings.includedRoutes = ipv6Routes
@@ -142,36 +148,11 @@ final class HashVpnPlatformInterface: NSObject,
             }
             if !hasDefaultRoute {
                 dnsSettings?.matchDomains = [""]
-                dnsSettings?.matchDomainsNoSearch = true
+                if #available(iOS 16.0, *) {
+                    dnsSettings?.matchDomainsNoSearch = true
+                }
             }
             settings.dnsSettings = dnsSettings
-        } else {
-            if !ipv4Address.isEmpty {
-                let ipv4Settings = NEIPv4Settings(addresses: ipv4Address, subnetMasks: ipv4Mask)
-                var ipv4Routes: [NEIPv4Route] = []
-                for prefix in ipv4AddressPrefixes where prefix.prefix() < 32 {
-                    var address = in_addr()
-                    var mask = in_addr()
-                    if inet_pton(AF_INET, prefix.address(), &address) == 1,
-                       inet_pton(AF_INET, prefix.mask(), &mask) == 1 {
-                        var masked = in_addr(s_addr: address.s_addr & mask.s_addr)
-                        withUnsafeTemporaryAllocation(of: CChar.self, capacity: Int(INET_ADDRSTRLEN)) { buffer in
-                            if let base = buffer.baseAddress,
-                               inet_ntop(AF_INET, &masked, base, socklen_t(INET_ADDRSTRLEN)) != nil {
-                                ipv4Routes.append(NEIPv4Route(
-                                    destinationAddress: String(cString: base),
-                                    subnetMask: prefix.mask()))
-                            }
-                        }
-                    }
-                }
-                ipv4Settings.includedRoutes = ipv4Routes
-                settings.ipv4Settings = ipv4Settings
-            }
-            if !ipv6Address.isEmpty {
-                settings.ipv6Settings = NEIPv6Settings(
-                    addresses: ipv6Address, networkPrefixLengths: ipv6Prefixes)
-            }
         }
 
         if options.isHTTPProxyEnabled() {
@@ -184,17 +165,23 @@ final class HashVpnPlatformInterface: NSObject,
             proxySettings.httpEnabled = true
             proxySettings.httpsEnabled = true
             var bypassDomains: [String] = []
-            let bypassIterator = options.getHTTPProxyBypassDomain()!
-            while bypassIterator.hasNext() {
-                bypassDomains.append(bypassIterator.next())
+            if let bypassIterator = options.getHTTPProxyBypassDomain() {
+                while bypassIterator.hasNext() {
+                    if let domain = bypassIterator.next() {
+                        bypassDomains.append(domain)
+                    }
+                }
             }
             if !bypassDomains.isEmpty {
                 proxySettings.exceptionList = bypassDomains
             }
             var matchDomains: [String] = []
-            let matchIterator = options.getHTTPProxyMatchDomain()!
-            while matchIterator.hasNext() {
-                matchDomains.append(matchIterator.next())
+            if let matchIterator = options.getHTTPProxyMatchDomain() {
+                while matchIterator.hasNext() {
+                    if let domain = matchIterator.next() {
+                        matchDomains.append(domain)
+                    }
+                }
             }
             if !matchDomains.isEmpty {
                 proxySettings.matchDomains = matchDomains
@@ -205,18 +192,29 @@ final class HashVpnPlatformInterface: NSObject,
         networkSettings = settings
         try await provider.setTunnelNetworkSettings(settings)
 
+        // Find the utun file descriptor owned by this extension (approach of
+        // wireguard-apple); the private `packetFlow.socket` key is only a
+        // fallback and only when it exists.
+        let fileDescriptor = LibboxGetTunnelFileDescriptor()
+        if fileDescriptor != -1 {
+            ret0_.pointee = fileDescriptor
+            return
+        }
+        let packetFlow = provider.packetFlow as NSObject
+        if packetFlow.responds(to: NSSelectorFromString("socket")),
+           let socket = packetFlow.value(forKey: "socket") as? NSObject,
+           socket.responds(to: NSSelectorFromString("fileDescriptor")),
+           let tunFd = socket.value(forKey: "fileDescriptor") as? Int32 {
+            ret0_.pointee = tunFd
+            return
+        }
         if let tunFd = provider.packetFlow.value(forKeyPath: "socket.fileDescriptor") as? Int32 {
             ret0_.pointee = tunFd
             return
         }
-        let tunFdFromLoop = LibboxGetTunnelFileDescriptor()
-        if tunFdFromLoop != -1 {
-            ret0_.pointee = tunFdFromLoop
-        } else {
-            throw NSError(domain: "HashVpnPlatformInterface", code: 0, userInfo: [
-                NSLocalizedDescriptionKey: "missing tun file descriptor",
-            ])
-        }
+        throw NSError(domain: "HashVpnPlatformInterface", code: 0, userInfo: [
+            NSLocalizedDescriptionKey: "missing tun file descriptor",
+        ])
     }
 
     func usePlatformAutoDetectControl() -> Bool { false }
@@ -243,18 +241,19 @@ final class HashVpnPlatformInterface: NSObject,
         let monitor = NWPathMonitor()
         nwMonitor = monitor
         let semaphore = DispatchSemaphore(value: 0)
+        var signaled = false
         monitor.pathUpdateHandler = { [weak self] path in
             self?.onUpdateDefaultInterface(listener, path)
-            semaphore.signal()
-            monitor.pathUpdateHandler = { [weak self] path in
-                self?.onUpdateDefaultInterface(listener, path)
+            if !signaled {
+                signaled = true
+                semaphore.signal()
             }
         }
         monitor.start(queue: DispatchQueue.global())
-        semaphore.wait()
+        _ = semaphore.wait(timeout: .now() + 5)
     }
 
-    private func onUpdateDefaultInterface(_ listener: any LibboxInterfaceUpdateListenerProtocol, _ path: NWPath) {
+    private func onUpdateDefaultInterface(_ listener: any LibboxInterfaceUpdateListenerProtocol, _ path: Network.NWPath) {
         listener.updateNetworkPath(describeNetworkPath(path))
         let networkPath = describeNetworkPath(path)
         if networkPath == lastNetworkPath { return }
@@ -271,7 +270,7 @@ final class HashVpnPlatformInterface: NSObject,
             isConstrained: path.isConstrained)
     }
 
-    private func describeNetworkPath(_ path: NWPath) -> String {
+    private func describeNetworkPath(_ path: Network.NWPath) -> String {
         var components: [String] = []
         switch path.status {
         case .satisfied: components.append("satisfied")
@@ -353,15 +352,11 @@ final class HashVpnPlatformInterface: NSObject,
 
     func clearDNSCache() {
         guard let networkSettings, let provider else { return }
-        _ = try? runBlocking {
+        runBlocking { [self] in
             provider.reasserting = true
             defer { provider.reasserting = false }
-            await withCheckedContinuation { continuation in
-                provider.setTunnelNetworkSettings(nil) { _ in continuation.resume() }
-            }
-            await withCheckedContinuation { continuation in
-                provider.setTunnelNetworkSettings(networkSettings) { _ in continuation.resume() }
-            }
+            try? await provider.setTunnelNetworkSettings(nil)
+            try? await provider.setTunnelNetworkSettings(networkSettings)
         }
     }
 
@@ -407,7 +402,7 @@ final class HashVpnPlatformInterface: NSObject,
         proxySettings.httpsEnabled = isEnabled
         networkSettings.proxySettings = proxySettings
         self.networkSettings = networkSettings
-        try runBlocking {
+        try runBlocking { [self] in
             try await self.provider?.setTunnelNetworkSettings(networkSettings)
         }
     }
@@ -469,12 +464,6 @@ final class HashVpnPlatformInterface: NSObject,
     func createBridge(_ options: LibboxBridgeOptions?) throws -> any LibboxBridgeSessionProtocol {
         throw NSError(domain: "HashVpnPlatformInterface", code: -1, userInfo: [
             NSLocalizedDescriptionKey: "bridge is not supported on iOS",
-        ])
-    }
-
-    func createAutoRedirect(_ data: Data?, handler: (any LibboxAutoRedirectHandlerProtocol)?) throws -> any LibboxAutoRedirectSessionProtocol {
-        throw NSError(domain: "HashVpnPlatformInterface", code: -1, userInfo: [
-            NSLocalizedDescriptionKey: "auto redirect is not supported on iOS",
         ])
     }
 
