@@ -283,14 +283,12 @@ pub unsafe extern "C" fn hashvpn_connect(
         let _ = clear_system_proxy();
     }
     let start_result = with_manager(|m| {
-        // Restart semantics: a second connect (node switch,
-        // reconnect) replaces the running session instead of
-        // failing with "already running".
+        // Node switch / reconnect = force-stop the old session, then
+        // a clean connect. No separate restart path.
         if m.status().running {
-            m.restart(&node, mode)?;
-        } else {
-            m.start(&node, mode)?;
+            let _ = m.stop();
         }
+        m.start(&node, mode)?;
         Ok(m.status())
     });
     match start_result {
