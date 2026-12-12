@@ -246,6 +246,8 @@ jobs:
         uses: actions/upload-pages-artifact@v3
         with:
           path: site
+      - name: Wait for artifact visibility
+        run: sleep 20
       - name: Deploy to GitHub Pages
         id: deployment
         uses: actions/deploy-pages@v4
