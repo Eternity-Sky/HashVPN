@@ -55,6 +55,12 @@ jobs:
       - name: Build Windows release
         working-directory: apps/flutter
         run: flutter build windows --release
+      - name: Bundle sing-box next to exe
+        shell: pwsh
+        run: |
+          $dest = "apps/flutter/build/windows/x64/runner/Release/vendor/sing-box"
+          New-Item -ItemType Directory -Force $dest | Out-Null
+          Copy-Item "vendor/sing-box/sing-box.exe" "$dest/"
       - name: Upload artifact
         uses: actions/upload-artifact@v4
         with:
