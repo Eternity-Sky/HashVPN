@@ -251,7 +251,6 @@ async function serveFile(request, env, type) {
     const m = /^bytes=(\d*)-(\d*)$/.exec(range.trim());
     if (m && (m[1] !== '' || m[2] !== '')) {
       if (m[1] === '') {
-        // suffix range: last N bytes
         const n = parseInt(m[2]);
         start = Math.max(0, size - n);
       } else {
@@ -269,31 +268,36 @@ async function serveFile(request, env, type) {
   }
   const firstChunk = Math.floor(start / chunkSize);
   const lastChunk = Math.floor(end / chunkSize);
-  const parts = [];
-  for (let i = firstChunk; i <= lastChunk; i++) {
-    const buf = await env.CODES.get(`file:${type}:${i}`, 'arrayBuffer');
-    if (!buf) return new Response('missing chunk', { status: 500 });
-    parts.push({ off: i * chunkSize, bytes: new Uint8Array(buf) });
-  }
-  const out = new Uint8Array(end - start + 1);
-  let w = 0;
-  for (const p of parts) {
-    const pStart = Math.max(start, p.off);
-    const pEnd = Math.min(end + 1, p.off + p.bytes.length);
-    if (pStart >= pEnd) continue;
-    out.set(p.bytes.subarray(pStart - p.off, pEnd - p.off), w);
-    w += pEnd - pStart;
-  }
   const headers = {
     'content-type': fileContentType(type),
-    'content-length': String(out.length),
+    'content-length': String(end - start + 1),
     'accept-ranges': 'bytes',
     'cache-control': 'public, max-age=300',
   };
   if (status === 206) {
-    headers['content-range'] = `bytes ${start}-${end}/${size}`;
+    headers['content-range'] = `bytes ${start}-${end}/${meta.size}`;
   }
-  return new Response(out, { status, headers });
+  // Stream chunk-by-chunk — never hold the whole file in memory
+  // (a 65MB APK would otherwise blow the 128MB Worker limit → 1102).
+  const stream = new ReadableStream({
+    async start(controller) {
+      try {
+        for (let i = firstChunk; i <= lastChunk; i++) {
+          const buf = await env.CODES.get(`file:${type}:${i}`, 'arrayBuffer');
+          if (!buf) throw new Error('missing chunk ' + i);
+          const bytes = new Uint8Array(buf);
+          const cStart = Math.max(start, i * chunkSize);
+          const cEnd = Math.min(end + 1, i * chunkSize + bytes.length);
+          controller.enqueue(bytes.subarray(cStart - i * chunkSize,
+            cEnd - i * chunkSize));
+        }
+        controller.close();
+      } catch (e) {
+        controller.error(e);
+      }
+    },
+  });
+  return new Response(stream, { status, headers });
 }
 
 async function admin(request, env, path) {
