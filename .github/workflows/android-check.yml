@@ -56,6 +56,9 @@ jobs:
           EOF
       - run: flutter pub get
         working-directory: apps/flutter
+      - name: Regenerate android scaffolding (gradlew is gitignored)
+        working-directory: apps/flutter
+        run: flutter create --platforms=android .
       - name: Compile debug Kotlin
         working-directory: apps/flutter/android
-        run: ./gradlew :app:compileDebugKotlin --console=plain
+        run: chmod +x gradlew && ./gradlew :app:compileDebugKotlin --console=plain
