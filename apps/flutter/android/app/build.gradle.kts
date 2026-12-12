@@ -47,4 +47,6 @@ dependencies {
     // libbox.aar (sing-box Android library) is downloaded by
     // tool/fetch_libbox.ps1 / CI — never committed (120MB).
     implementation(fileTree("libs") { include("*.aar") })
+    // FileProvider for in-app APK install.
+    implementation("androidx.core:core:1.13.1")
 }

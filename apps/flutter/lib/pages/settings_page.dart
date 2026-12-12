@@ -2,12 +2,12 @@
 
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
-import 'package:url_launcher/url_launcher.dart';
 
 import '../core/hashvpn_core.dart';
 import '../providers/node_catalog_controller.dart';
 import '../providers/theme_controller.dart';
 import '../providers/vpn_controller.dart';
+import '../services/install_service.dart';
 import '../services/update_service.dart';
 
 /// Settings: only options that are actually useful right now.
@@ -42,9 +42,27 @@ class _SettingsPageState extends State<SettingsPage> {
   }
 
   bool _checkingUpdate = false;
+  bool _downloading = false;
+
+  /// gh-proxy style mirrors, tried in order — first reachable wins.
+  /// '' = GitHub Releases direct.
+  static const _mirrors = [
+    'https://gh-proxy.com/',
+    'https://ghfast.top/',
+    'https://ghproxy.net/',
+    '',
+  ];
+
+  List<String> _downloadCandidates(String canonical) {
+    final urls = <String>[];
+    for (final m in _mirrors) {
+      urls.add(m.isEmpty ? canonical : '$m$canonical');
+    }
+    return urls;
+  }
 
   Future<void> _checkForUpdates() async {
-    if (_checkingUpdate) return;
+    if (_checkingUpdate || _downloading) return;
     final messenger = ScaffoldMessenger.of(context);
     setState(() => _checkingUpdate = true);
     messenger.showSnackBar(
@@ -80,18 +98,126 @@ class _SettingsPageState extends State<SettingsPage> {
           if (info.updateAvailable)
             TextButton(
               onPressed: () {
-                final url = Platform.isAndroid
-                    ? info.androidUrl ?? info.windowsUrl
-                    : info.windowsUrl ?? info.androidUrl;
-                if (url != null) {
-                  launchUrl(Uri.parse(url),
-                      mode: LaunchMode.externalApplication);
-                }
                 Navigator.of(ctx).pop();
+                _downloadAndInstall(info);
               },
-              child: const Text('下载'),
+              child: const Text('立即更新'),
             ),
         ],
+      ),
+    );
+  }
+
+  /// Downloads the update package inside the app (mirror fallback),
+  /// then hands it to the platform installer — no browser involved.
+  Future<void> _downloadAndInstall(UpdateInfo info) async {
+    final canonical = Platform.isAndroid
+        ? (info.androidUrl ?? info.windowsUrl)
+        : (info.windowsUrl ?? info.androidUrl);
+    if (canonical == null) {
+      ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('服务器未提供下载地址')));
+      return;
+    }
+    final messenger = ScaffoldMessenger.of(context);
+    setState(() => _downloading = true);
+
+    var received = 0;
+    int? total;
+    String status = '正在下载…';
+
+    await showDialog<void>(
+      context: context,
+      barrierDismissible: false,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setDlg) {
+          void onProgress(int r, int? t) {
+            received = r;
+            total = t;
+            setDlg(() {});
+          }
+
+          // Kick off the download once the dialog is on screen.
+          WidgetsBinding.instance.addPostFrameCallback((_) async {
+            try {
+              final dir = await Directory.systemTemp
+                  .createTemp('hashvpn-update');
+              final isApk = canonical.contains('.apk');
+              final dest =
+                  '${dir.path}${Platform.pathSeparator}hashvpn'
+                  '${isApk ? '.apk' : '.zip'}';
+              File? file;
+              Object? lastError;
+              for (final url in _downloadCandidates(canonical)) {
+                try {
+                  file = await UpdateService().download(
+                      url, dest, onProgress);
+                  break;
+                } catch (e) {
+                  lastError = e;
+                }
+              }
+              if (file == null) throw lastError ?? 'download failed';
+              if (!ctx.mounted) return;
+              Navigator.of(ctx).pop();
+              if (Platform.isAndroid) {
+                await InstallService.installApk(file.path);
+                messenger.showSnackBar(const SnackBar(
+                    content: Text('正在调起安装器，请在系统弹窗中确认')));
+              } else {
+                await InstallService.installWindowsZip(file.path);
+                messenger.showSnackBar(const SnackBar(
+                    content: Text('新版本已启动，请关闭当前窗口')));
+              }
+            } catch (e) {
+              if (ctx.mounted) Navigator.of(ctx).pop();
+              messenger.showSnackBar(SnackBar(
+                  content: Text('更新失败：$e')));
+            } finally {
+              if (mounted) setState(() => _downloading = false);
+            }
+          });
+
+          String mb(num b) => (b / 1048576).toStringAsFixed(1);
+          return AlertDialog(
+            title: const Text('正在下载更新'),
+            content: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                LinearProgressIndicator(
+                  value: total != null && total! > 0
+                      ? received / total!
+                      : null,
+                ),
+                const SizedBox(height: 12),
+                Text(
+                  total != null
+                      ? '${mb(received)} / ${mb(total!)} MB'
+                      : '${mb(received)} MB',
+                  style: Theme.of(ctx).textTheme.bodySmall,
+                ),
+                if (Platform.isAndroid)
+                  Padding(
+                    padding: const EdgeInsets.only(top: 8),
+                    child: Text('安装时需允许"安装未知应用"',
+                        style: Theme.of(ctx)
+                            .textTheme
+                            .labelSmall
+                            ?.copyWith(
+                                color: Theme.of(ctx)
+                                    .colorScheme
+                                    .onSurfaceVariant)),
+                  ),
+              ],
+            ),
+            actions: [
+              TextButton(
+                onPressed: () {},
+                child: Text(status),
+              ),
+            ],
+          );
+        },
       ),
     );
   }
@@ -192,6 +318,39 @@ class _SettingsPageState extends State<SettingsPage> {
               builder: (_, snap) => Text(
                 snap.data ?? '加载中…',
                 style: theme.textTheme.bodySmall,
+              ),
+            ),
+          ),
+          ListTile(
+            title: const Text('开发者'),
+            subtitle: const Text('Bilibili/小红书：Ha哈希sh（UID：3706935941532115）'),
+          ),
+          ListTile(
+            leading: const Icon(Icons.info_outline_rounded, size: 20),
+            title: const Text('使用说明'),
+            subtitle: const Text('收费说明与必要提示'),
+            onTap: () => showDialog<void>(
+              context: context,
+              builder: (ctx) => AlertDialog(
+                title: const Text('使用说明'),
+                content: const SingleChildScrollView(
+                  child: Text(
+                    'HashVPN 是一款付费 VPN 客户端，基于 sing-box 内核。\n\n'
+                    '· 本项目为付费软件，请通过开发者渠道获取授权。\n'
+                    '· 连接时会请求 VPN 权限用于接管设备流量，可随时断开。\n'
+                    '· 更新通过 GitHub Releases 检测并在应用内下载安装。\n'
+                    '· 节点来自内置订阅，可在本页手动更新节点。\n'
+                    '· 请遵守所在地法律法规，仅限个人合法用途。\n\n'
+                    '开发者：Bilibili/小红书 Ha哈希sh\n'
+                    'UID：3706935941532115',
+                  ),
+                ),
+                actions: [
+                  TextButton(
+                    onPressed: () => Navigator.of(ctx).pop(),
+                    child: const Text('关闭'),
+                  ),
+                ],
               ),
             ),
           ),

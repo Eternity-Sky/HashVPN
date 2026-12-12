@@ -64,6 +64,42 @@ class UpdateService {
     }
   }
 
+  /// Downloads [url] to [destPath], reporting progress via [onProgress]
+  /// (received bytes, total bytes or null when unknown).
+  Future<File> download(
+    String url,
+    String destPath,
+    void Function(int received, int? total) onProgress,
+  ) async {
+    final client = HttpClient()
+      ..connectionTimeout = const Duration(seconds: 15);
+    try {
+      final request = await client.getUrl(Uri.parse(url));
+      final response = await request.close();
+      if (response.statusCode != 200 && response.statusCode != 206) {
+        throw HttpException('HTTP ${response.statusCode}',
+            uri: Uri.parse(url));
+      }
+      final total =
+          response.contentLength > 0 ? response.contentLength : null;
+      final out = File(destPath).openWrite();
+      var received = 0;
+      try {
+        await for (final chunk in response) {
+          out.add(chunk);
+          received += chunk.length;
+          onProgress(received, total);
+        }
+        await out.flush();
+      } finally {
+        await out.close();
+      }
+      return File(destPath);
+    } finally {
+      client.close();
+    }
+  }
+
   /// Returns >0 if [a] is a newer semver than [b].
   static int _compareSemver(String a, String b) {
     List<int> parse(String v) => v

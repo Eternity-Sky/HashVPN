@@ -205,16 +205,17 @@ jobs:
           VER="0.1.${{ github.run_number }}"
           CODE="${{ github.run_number }}"
           TAG="v$VER"
+          # Canonical GitHub release URLs — the app tries gh-proxy style
+          # mirrors itself and falls back to direct, so links stay fast.
           REL="https://github.com/Eternity-Sky/HashVPN/releases/download/$TAG"
-          PROXY="https://gh-proxy.com"
           echo "APP_VERSION=$VER" >> "$GITHUB_ENV"
           cat > site/version.json <<EOF
           {
             "version": "$VER",
             "version_code": ${CODE:-0},
             "notes": "GitHub Actions build",
-            "windows_url": "$PROXY/$REL/hashvpn-windows-x64.zip",
-            "android_url": "$PROXY/$REL/hashvpn-android.apk"
+            "windows_url": "$REL/hashvpn-windows-x64.zip",
+            "android_url": "$REL/hashvpn-android.apk"
           }
           EOF
 
@@ -234,10 +235,10 @@ jobs:
           </head>
           <body>
             <h1>HashVPN</h1>
-            <p class="muted">Latest build artifacts (via gh-proxy mirror of GitHub Releases). The app checks <code>version.json</code> for updates.</p>
-            <p><a class="btn" href="$PROXY/$REL/hashvpn-windows-x64.zip">Windows x64 (.zip)</a></p>
-            <p><a class="btn" href="$PROXY/$REL/hashvpn-android.apk">Android (.apk)</a></p>
-            <p class="muted">version.json: <a href="version.json">view</a> · <a href="$REL">release page</a></p>
+            <p class="muted">Latest build artifacts. The app checks <code>version.json</code> for updates and downloads via mirror fallback.</p>
+            <p><a class="btn" href="$REL/hashvpn-windows-x64.zip">Windows x64 (.zip)</a></p>
+            <p><a class="btn" href="$REL/hashvpn-android.apk">Android (.apk)</a></p>
+            <p class="muted">version.json: <a href="version.json">view</a> · <a href="https://github.com/Eternity-Sky/HashVPN/releases">releases</a></p>
           </body>
           </html>
           EOF

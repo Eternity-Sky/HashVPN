@@ -152,6 +152,27 @@ class VpnPlugin :
                 }
             }
             "isRunning" -> result.success(HashVpnVpnService.running)
+            "installApk" -> {
+                val path = call.argument<String>("path")
+                if (path.isNullOrEmpty()) {
+                    result.error("bad_args", "path required", null)
+                } else {
+                    try {
+                        val f = java.io.File(path)
+                        val uri = androidx.core.content.FileProvider.getUriForFile(
+                            ctx, "${ctx.packageName}.fileprovider", f)
+                        val i = Intent(Intent.ACTION_VIEW)
+                            .setDataAndType(uri, "application/vnd.android.package-archive")
+                            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or
+                                Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                        ctx.startActivity(i)
+                        result.success(null)
+                    } catch (e: Exception) {
+                        Log.w(TAG, "apk install failed", e)
+                        result.error("install_failed", e.message, null)
+                    }
+                }
+            }
             else -> result.notImplemented()
         }
     }
