@@ -1,0 +1,144 @@
+import 'package:flutter/material.dart';
+import 'package:provider/provider.dart';
+
+import '../providers/license_controller.dart';
+import '../services/license_service.dart';
+
+/// Activation gate: enter a redemption code to unlock the app.
+/// Shown whenever [LicenseController.phase] is not active.
+class ActivationPage extends StatefulWidget {
+  const ActivationPage({super.key});
+
+  @override
+  State<ActivationPage> createState() => _ActivationPageState();
+}
+
+class _ActivationPageState extends State<ActivationPage> {
+  final _controller = TextEditingController();
+  bool _busy = false;
+  String? _error;
+
+  String _errorText(String code) => switch (code) {
+        'invalid_code' => '兑换码无效',
+        'disabled' || 'revoked' => '该兑换码已被禁用',
+        'network' => '网络错误，请检查连接后重试',
+        _ => '激活失败，请稍后重试',
+      };
+
+  Future<void> _activate() async {
+    final code = _controller.text.trim();
+    if (code.isEmpty || _busy) return;
+    setState(() {
+      _busy = true;
+      _error = null;
+    });
+    try {
+      await context.read<LicenseController>().activate(code);
+      // phase flips to active -> _Root swaps to HomePage automatically.
+    } on LicenseException catch (e) {
+      if (mounted) setState(() => _error = _errorText(e.code));
+    } catch (_) {
+      if (mounted) setState(() => _error = _errorText('network'));
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+  }
+
+  @override
+  void dispose() {
+    _controller.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final lic = context.watch<LicenseController>();
+    final theme = Theme.of(context);
+    final locked = lic.phase == LicensePhase.locked;
+
+    return Scaffold(
+      body: SafeArea(
+        child: Center(
+          child: SingleChildScrollView(
+            padding: const EdgeInsets.symmetric(horizontal: 32),
+            child: Column(
+              mainAxisAlignment: MainAxisAlignment.center,
+              children: [
+                Icon(Icons.lock_outline_rounded,
+                    size: 64, color: theme.colorScheme.primary),
+                const SizedBox(height: 16),
+                Text('HashVPN',
+                    style: theme.textTheme.headlineMedium
+                        ?.copyWith(fontWeight: FontWeight.w700)),
+                const SizedBox(height: 8),
+                Text(
+                  locked
+                      ? (lic.lockReason ?? '授权已锁定')
+                      : '输入兑换码激活',
+                  textAlign: TextAlign.center,
+                  style: theme.textTheme.bodyMedium
+                      ?.copyWith(color: theme.colorScheme.onSurfaceVariant),
+                ),
+                const SizedBox(height: 28),
+                if (!locked) ...[
+                  TextField(
+                    controller: _controller,
+                    textCapitalization: TextCapitalization.characters,
+                    decoration: const InputDecoration(
+                      hintText: 'HV-XXXX-XXXX',
+                      border: OutlineInputBorder(),
+                    ),
+                    onSubmitted: (_) => _activate(),
+                  ),
+                  const SizedBox(height: 16),
+                  SizedBox(
+                    width: double.infinity,
+                    child: FilledButton(
+                      onPressed: _busy ? null : _activate,
+                      child: _busy
+                          ? const SizedBox(
+                              width: 20,
+                              height: 20,
+                              child: CircularProgressIndicator(
+                                  strokeWidth: 2, color: Colors.white))
+                          : const Text('激活'),
+                    ),
+                  ),
+                  if (_error != null)
+                    Padding(
+                      padding: const EdgeInsets.only(top: 12),
+                      child: Text(_error!,
+                          style: const TextStyle(color: Color(0xFFDC2626))),
+                    ),
+                ] else ...[
+                  SizedBox(
+                    width: double.infinity,
+                    child: FilledButton.tonal(
+                      onPressed: () => lic.refresh(),
+                      child: const Text('重试'),
+                    ),
+                  ),
+                  if (lic.code != null)
+                    Padding(
+                      padding: const EdgeInsets.only(top: 12),
+                      child: TextButton(
+                        onPressed: () => lic.deactivate(),
+                        child: const Text('更换兑换码'),
+                      ),
+                    ),
+                ],
+                const SizedBox(height: 32),
+                Text(
+                  '开发者：Bilibili/小红书 Ha哈希sh\nUID：3706935941532115',
+                  textAlign: TextAlign.center,
+                  style: theme.textTheme.labelSmall
+                      ?.copyWith(color: theme.colorScheme.onSurfaceVariant),
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}

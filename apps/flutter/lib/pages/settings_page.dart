@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 
 import '../core/hashvpn_core.dart';
+import '../providers/license_controller.dart';
 import '../providers/node_catalog_controller.dart';
 import '../providers/theme_controller.dart';
 import '../providers/vpn_controller.dart';
@@ -327,6 +328,9 @@ class _SettingsPageState extends State<SettingsPage> {
             ),
           ],
           const Divider(),
+          const _SectionHeader('授权'),
+          _LicenseTile(),
+          const Divider(),
           const _SectionHeader('关于'),
           ListTile(
             title: const Text('HashVPN'),
@@ -396,6 +400,48 @@ class _SettingsPageState extends State<SettingsPage> {
           ),
         ],
       ),
+    );
+  }
+}
+
+class _LicenseTile extends StatelessWidget {
+  @override
+  Widget build(BuildContext context) {
+    final lic = context.watch<LicenseController>();
+    final theme = Theme.of(context);
+    final String subtitle;
+    switch (lic.phase) {
+      case LicensePhase.loading:
+        subtitle = '加载中…';
+      case LicensePhase.needCode:
+        subtitle = '未激活';
+      case LicensePhase.locked:
+        subtitle = lic.lockReason ?? '已锁定';
+      case LicensePhase.active:
+        if (lic.unlimited) {
+          subtitle = '永久授权${lic.code != null ? ' · ${lic.code}' : ''}';
+        } else {
+          final exp = lic.expiresAt;
+          subtitle = exp == null
+              ? '已激活'
+              : '到期：${DateTime.fromMillisecondsSinceEpoch(exp).toLocal().toString().substring(0, 16)}'
+                  '${lic.code != null ? ' · ${lic.code}' : ''}';
+        }
+    }
+    return ListTile(
+      leading: Icon(
+        lic.isActive ? Icons.verified_user_outlined : Icons.lock_outline,
+        size: 20,
+        color: lic.isActive ? null : theme.colorScheme.error,
+      ),
+      title: const Text('兑换码授权'),
+      subtitle: Text(subtitle, style: theme.textTheme.bodySmall),
+      trailing: lic.isActive
+          ? null
+          : TextButton(
+              onPressed: () => lic.refresh(),
+              child: const Text('重试'),
+            ),
     );
   }
 }

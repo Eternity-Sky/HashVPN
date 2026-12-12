@@ -1,0 +1,7 @@
+name = "hashvpn-license"
+main = "src/index.js"
+compatibility_date = "2025-01-01"
+
+kv_namespaces = [
+  { binding = "CODES", id = "9e5e847ffe7e4d49925387f286b67da4" }
+]

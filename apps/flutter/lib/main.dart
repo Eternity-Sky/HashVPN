@@ -1,8 +1,10 @@
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 
+import 'pages/activation_page.dart';
 import 'pages/home_page.dart';
 import 'pages/settings_page.dart';
+import 'providers/license_controller.dart';
 import 'providers/node_catalog_controller.dart';
 import 'providers/theme_controller.dart';
 import 'providers/vpn_controller.dart';
@@ -21,6 +23,7 @@ class HashVpnApp extends StatelessWidget {
   Widget build(BuildContext context) {
     return MultiProvider(
       providers: [
+        ChangeNotifierProvider(create: (_) => LicenseController()..init()),
         ChangeNotifierProvider(create: (_) => VpnController()),
         ChangeNotifierProvider(
             create: (_) => NodeCatalogController()..load()),
@@ -44,11 +47,62 @@ class HashVpnApp extends StatelessWidget {
   }
 }
 
-class _Root extends StatelessWidget {
+class _Root extends StatefulWidget {
   const _Root();
 
   @override
+  State<_Root> createState() => _RootState();
+}
+
+class _RootState extends State<_Root> with WidgetsBindingObserver {
+  LicenseController? _lic;
+  bool _wasActive = false;
+
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addObserver(this);
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      _lic = context.read<LicenseController>();
+      _lic!.addListener(_onLicenseChanged);
+      _wasActive = _lic!.isActive;
+    });
+  }
+
+  void _onLicenseChanged() {
+    final lic = _lic;
+    if (lic == null) return;
+    final active = lic.isActive;
+    // Locking while connected must tear down the tunnel immediately.
+    if (_wasActive && !active && mounted) {
+      context.read<VpnController>().disconnect();
+    }
+    _wasActive = active;
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed) {
+      _lic?.refresh();
+    }
+  }
+
+  @override
+  void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    _lic?.removeListener(_onLicenseChanged);
+    super.dispose();
+  }
+
+  @override
   Widget build(BuildContext context) {
+    final lic = context.watch<LicenseController>();
+    if (lic.phase == LicensePhase.loading) {
+      return const Scaffold(body: Center(child: CircularProgressIndicator()));
+    }
+    if (!lic.isActive) {
+      return const ActivationPage();
+    }
     final nodes = context.watch<NodeCatalogController>();
     if (nodes.loading) {
       return const Scaffold(body: Center(child: CircularProgressIndicator()));
