@@ -566,7 +566,8 @@ class HashVpnVpnService :
         }
         try {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-                cm.registerBestMatchingNetworkCallback(request, cb)
+                cm.registerBestMatchingNetworkCallback(request, cb,
+                    android.os.Handler(android.os.Looper.getMainLooper()))
             } else {
                 cm.requestNetwork(request, cb)
             }
