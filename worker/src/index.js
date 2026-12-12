@@ -46,6 +46,14 @@ async function readJson(kv, key) {
   try { return await kv.get(key, 'json'); } catch { return null; }
 }
 
+// lic:{CODE} is an array in the current schema, but records written by
+// the first version stored a single object — normalize both.
+async function readLics(kv, key) {
+  const v = await readJson(kv, key);
+  if (Array.isArray(v)) return v;
+  return v ? [v] : [];
+}
+
 function expiresAt(lic, rec) {
   return rec.duration_sec == null ? null : lic.used_at + rec.duration_sec * 1000;
 }
@@ -62,7 +70,7 @@ async function redeem(request, env) {
 
   const device = String(body.device || '').slice(0, 128);
   const licKey = 'lic:' + code;
-  let lics = (await readJson(env.CODES, licKey)) || [];
+  let lics = await readLics(env.CODES, licKey);
   const now = Date.now();
 
   // Same device re-redeeming returns its existing license (reinstall
@@ -106,7 +114,7 @@ async function check(request, env) {
   const code = await env.CODES.get('licid:' + licId);
   if (!code) return json({ ok: true, active: false, expires_at: null });
   const rec = await readJson(env.CODES, 'code:' + code);
-  const lics = (await readJson(env.CODES, 'lic:' + code)) || [];
+  const lics = await readLics(env.CODES, 'lic:' + code);
   const lic = lics.find((l) => l.license_id === licId);
   if (!rec || !lic) return json({ ok: true, active: false, expires_at: null });
 
@@ -133,7 +141,7 @@ async function admin(request, env, path) {
       for (const k of list.keys) {
         const code = k.name.slice(5);
         const rec = await readJson(env.CODES, 'code:' + code);
-        const lics = (await readJson(env.CODES, 'lic:' + code)) || [];
+        const lics = await readLics(env.CODES, 'lic:' + code);
         out.push({
           code,
           duration_sec: rec?.duration_sec ?? null,
@@ -231,7 +239,7 @@ async function admin(request, env, path) {
     if (!rec) return json({ ok: false, error: 'not_found' }, 404);
 
     if (request.method === 'DELETE' && !action) {
-      const lics = (await readJson(env.CODES, 'lic:' + code)) || [];
+      const lics = await readLics(env.CODES, 'lic:' + code);
       await env.CODES.delete(codeKey);
       await env.CODES.delete('lic:' + code);
       for (const l of lics) await env.CODES.delete('licid:' + l.license_id);
@@ -241,7 +249,7 @@ async function admin(request, env, path) {
       // Disable the code and revoke every license it issued.
       rec.disabled = true;
       await env.CODES.put(codeKey, JSON.stringify(rec));
-      const lics = (await readJson(env.CODES, 'lic:' + code)) || [];
+      const lics = await readLics(env.CODES, 'lic:' + code);
       for (const l of lics) l.revoked = true;
       if (lics.length) await env.CODES.put('lic:' + code, JSON.stringify(lics));
       return json({ ok: true });
@@ -249,7 +257,7 @@ async function admin(request, env, path) {
     if (request.method === 'POST' && action === 'enable') {
       rec.disabled = false;
       await env.CODES.put(codeKey, JSON.stringify(rec));
-      const lics = (await readJson(env.CODES, 'lic:' + code)) || [];
+      const lics = await readLics(env.CODES, 'lic:' + code);
       for (const l of lics) l.revoked = false;
       if (lics.length) await env.CODES.put('lic:' + code, JSON.stringify(lics));
       return json({ ok: true });
