@@ -23,6 +23,8 @@ class HashVpnVpnService :
         const val ACTION_CONNECT = "dev.hashvpn.hashvpn.CONNECT"
         const val ACTION_DISCONNECT = "dev.hashvpn.hashvpn.DISCONNECT"
         const val EXTRA_CONFIG = "config"
+        private const val CHANNEL_ID = "hashvpn-vpn"
+        private const val NOTIF_ID = 0x4856
 
         /** Set by VpnPlugin; invoked on the main thread. */
         @Volatile
@@ -39,13 +41,15 @@ class HashVpnVpnService :
         private val configLock = Any()
         private var pendingConfig: String? = null
 
+        // Android 8+ kills background services; the VPN tunnel must
+        // run as a foreground service with a persistent notification.
+        // startForegroundService() requires startForeground() within
+        // ~5s, so the companion launcher uses plain startService and
+        // we promote ourselves here once the tunnel is requested.
         fun connect(context: android.content.Context, configJson: String) {
             synchronized(configLock) { pendingConfig = configJson }
             val i = Intent(context, HashVpnVpnService::class.java)
                 .setAction(ACTION_CONNECT)
-            // Plain startService: we never call startForeground(), so
-            // startForegroundService would crash with
-            // ForegroundServiceDidNotStartInTimeException.
             context.startService(i)
         }
 
@@ -112,6 +116,7 @@ class HashVpnVpnService :
         }
         Thread {
             try {
+                goForeground()
                 // Reconnect (node/rule switch) reuses this service —
                 // tear down the previous session first or the old tun
                 // fd and command server leak and the new one wedges.
@@ -137,11 +142,47 @@ class HashVpnVpnService :
             } catch (e: Throwable) {
                 Log.e(TAG, "start failed", e)
                 running = false
+                stopForegroundCompat()
                 emit("error", mapOf("message" to (e.message ?: e.toString())))
                 emit("state", mapOf("state" to "error"))
                 stopSelf()
             }
         }.start()
+    }
+
+    // ---------- foreground service ----------
+
+    private fun goForeground() {
+        val nm = getSystemService(Context.NOTIFICATION_SERVICE)
+            as android.app.NotificationManager
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            nm.createNotificationChannel(
+                android.app.NotificationChannel(
+                    CHANNEL_ID, "HashVPN", android.app.NotificationManager
+                        .IMPORTANCE_LOW))
+        }
+        val notif = android.app.Notification.Builder(this, CHANNEL_ID)
+            .setContentTitle("HashVPN")
+            .setContentText("VPN 已连接")
+            .setSmallIcon(android.R.drawable.ic_lock_lock)
+            .setOngoing(true)
+            .build()
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            startForeground(NOTIF_ID, notif,
+                android.content.pm.ServiceInfo
+                    .FOREGROUND_SERVICE_TYPE_SPECIAL_USE)
+        } else {
+            startForeground(NOTIF_ID, notif)
+        }
+    }
+
+    private fun stopForegroundCompat() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+            stopForeground(STOP_FOREGROUND_REMOVE)
+        } else {
+            @Suppress("DEPRECATION")
+            stopForeground(true)
+        }
     }
 
     private fun stopVpn() {
@@ -158,6 +199,7 @@ class HashVpnVpnService :
             tunFd?.close()
             tunFd = null
             running = false
+            stopForegroundCompat()
             emit("state", mapOf("state" to "disconnected"))
             stopSelf()
         }.start()

@@ -1,4 +1,5 @@
-﻿import 'dart:io';
+﻿import 'dart:async';
+import 'dart:io';
 
 import 'package:device_info_plus/device_info_plus.dart';
 import 'package:flutter/material.dart';
@@ -206,116 +207,148 @@ class _SettingsPageState extends State<SettingsPage> {
     AppLog.i('update', 'download start: $canonical');
     setState(() => _downloading = true);
 
-    var received = 0;
-    int? total;
+    // The download future is created ONCE here — never inside a
+    // dialog builder. (Previously it was kicked off via
+    // addPostFrameCallback inside StatefulBuilder.builder, so every
+    // progress tick spawned ANOTHER download → jittering bar, disk
+    // thrash, eventual process kill/black screen.)
+    final progress = ValueNotifier<(int received, int? total)>((0, null));
+    BuildContext? dialogCtx;
+    var dialogClosed = false;
+    final task = _runUpdateDownload(info, canonical, progress);
+    unawaited(task.whenComplete(() {
+      final c = dialogCtx;
+      if (!dialogClosed && c != null && c.mounted) {
+        dialogClosed = true;
+        Navigator.of(c).pop();
+      }
+    }));
 
     await showDialog<void>(
       context: context,
       barrierDismissible: false,
-      builder: (ctx) => StatefulBuilder(
-        builder: (ctx, setDlg) {
-          // Kick off the download once the dialog is on screen.
-          WidgetsBinding.instance.addPostFrameCallback((_) async {
-            try {
-              final dir = await Directory.systemTemp
-                  .createTemp('hashvpn-update');
-              final isApk = Platform.isAndroid;
-              final dest =
-                  '${dir.path}${Platform.pathSeparator}hashvpn'
-                  '${isApk ? '.apk' : '.zip'}';
-              final svc = UpdateService();
-              final candidates = _downloadCandidates(canonical);
-              File? file;
-              Object? lastError;
-              received = 0;
-              // Up to 3 resume attempts on the single Worker URL —
-              // Range continues from the breakpoint so the progress
-              // bar never jumps backwards.
-              outer:
-              for (final url in candidates) {
-                for (var attempt = 0; attempt < 3; attempt++) {
-                  try {
-                    file = await svc.download(url, dest,
-                        (r, t) {
-                      received = r;
-                      total = t;
-                      setDlg(() {});
-                    },
-                        startAt: received,
-                        expectedTotal: _expectedSize(canonical, info));
-                    break outer;
-                  } catch (e) {
-                    lastError = e;
-                    // keep `received` — retry resumes via Range
-                  }
-                }
-              }
-              if (file == null) throw lastError ?? 'download failed';
-              AppLog.i('update',
-                  'download done: ${file.lengthSync()} bytes');
-              if (!ctx.mounted) return;
-              Navigator.of(ctx).pop();
-              if (Platform.isAndroid) {
-                await InstallService.installApk(file.path);
-                messenger.showSnackBar(const SnackBar(
-                    content: Text('正在调起安装器，请在系统弹窗中确认')));
-              } else {
-                await InstallService.installWindowsZip(file.path);
-                messenger.showSnackBar(const SnackBar(
-                    content: Text('新版本已启动，请关闭当前窗口')));
-              }
-            } catch (e) {
-              AppLog.e('update', e);
-              if (ctx.mounted) Navigator.of(ctx).pop();
-              messenger.showSnackBar(SnackBar(
-                  content: Text('更新失败：$e')));
-            } finally {
-              if (mounted) setState(() => _downloading = false);
-            }
-          });
-
-          String mb(num b) => (b / 1048576).toStringAsFixed(1);
-          return AlertDialog(
-            title: const Text('正在下载更新'),
-            content: Column(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                LinearProgressIndicator(
-                  value: total != null && total! > 0
-                      ? received / total!
-                      : null,
-                ),
-                const SizedBox(height: 12),
-                Text(
-                  total != null
-                      ? '${mb(received)} / ${mb(total!)} MB'
-                      : '${mb(received)} MB',
-                  style: Theme.of(ctx).textTheme.bodySmall,
-                ),
-                if (Platform.isAndroid)
-                  Padding(
-                    padding: const EdgeInsets.only(top: 8),
-                    child: Text('安装时需允许"安装未知应用"',
-                        style: Theme.of(ctx)
-                            .textTheme
-                            .labelSmall
-                            ?.copyWith(
-                                color: Theme.of(ctx)
-                                    .colorScheme
-                                    .onSurfaceVariant)),
+      builder: (ctx) {
+        dialogCtx = ctx;
+        return AlertDialog(
+          title: const Text('正在下载更新'),
+          content: ValueListenableBuilder<(int, int?)>(
+            valueListenable: progress,
+            builder: (_, p, __) {
+              final received = p.$1;
+              final total = p.$2;
+              String mb(num b) =>
+                  (b / 1048576).toStringAsFixed(1);
+              return Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  LinearProgressIndicator(
+                    value: total != null && total > 0
+                        ? received / total
+                        : null,
                   ),
-              ],
+                  const SizedBox(height: 12),
+                  Text(
+                    total != null
+                        ? '${mb(received)} / ${mb(total)} MB'
+                        : '${mb(received)} MB',
+                    style: Theme.of(ctx).textTheme.bodySmall,
+                  ),
+                  if (Platform.isAndroid)
+                    Padding(
+                      padding: const EdgeInsets.only(top: 8),
+                      child: Text('安装时需允许"安装未知应用"',
+                          style: Theme.of(ctx)
+                              .textTheme
+                              .labelSmall
+                              ?.copyWith(
+                                  color: Theme.of(ctx)
+                                      .colorScheme
+                                      .onSurfaceVariant)),
+                    ),
+                ],
+              );
+            },
+          ),
+          actions: const [
+            TextButton(
+              onPressed: null,
+              child: Text('下载中，请稍候'),
             ),
-            actions: const [
-              TextButton(
-                onPressed: null,
-                child: Text('下载中，请稍候'),
-              ),
-            ],
-          );
-        },
-      ),
-    );
+          ],
+        );
+      },
+    ).whenComplete(() => dialogClosed = true);
+    await task;
+  }
+
+  /// The actual download+install pipeline. Runs exactly once; reports
+  /// throttled progress through [progress]. All errors are logged and
+  /// surfaced as a snackbar — never rethrown past this point.
+  Future<void> _runUpdateDownload(
+    UpdateInfo info,
+    String canonical,
+    ValueNotifier<(int, int?)> progress,
+  ) async {
+    ScaffoldMessengerState? messenger;
+    try {
+      messenger = ScaffoldMessenger.of(context);
+      final dir = await Directory.systemTemp.createTemp('hashvpn-update');
+      final isApk = Platform.isAndroid;
+      final dest = '${dir.path}${Platform.pathSeparator}hashvpn'
+          '${isApk ? '.apk' : '.zip'}';
+      final svc = UpdateService();
+      final candidates = _downloadCandidates(canonical);
+      File? file;
+      Object? lastError;
+      var received = 0;
+      // Throttle UI progress to ~10fps — per-chunk callbacks can fire
+      // thousands of times per second on fast links.
+      var lastNotify = DateTime.fromMillisecondsSinceEpoch(0);
+      void onProgress(int r, int? t) {
+        received = r;
+        final now = DateTime.now();
+        if (now.difference(lastNotify) < const Duration(milliseconds: 100)) {
+          return;
+        }
+        lastNotify = now;
+        progress.value = (r, t);
+      }
+
+      // Up to 3 resume attempts on the single Worker URL — Range
+      // continues from the breakpoint so progress never rewinds.
+      outer:
+      for (final url in candidates) {
+        for (var attempt = 0; attempt < 3; attempt++) {
+          try {
+            file = await svc.download(url, dest, onProgress,
+                startAt: received,
+                expectedTotal: _expectedSize(canonical, info));
+            break outer;
+          } catch (e) {
+            lastError = e;
+            AppLog.w('update', 'download attempt failed: $e');
+            // keep `received` — retry resumes via Range
+          }
+        }
+      }
+      if (file == null) throw lastError ?? 'download failed';
+      progress.value = (received, _expectedSize(canonical, info));
+      AppLog.i('update', 'download done: ${file.lengthSync()} bytes');
+      if (Platform.isAndroid) {
+        await InstallService.installApk(file.path);
+        messenger.showSnackBar(const SnackBar(
+            content: Text('正在调起安装器，请在系统弹窗中确认')));
+      } else {
+        await InstallService.installWindowsZip(file.path);
+        messenger.showSnackBar(const SnackBar(
+            content: Text('新版本已启动，请关闭当前窗口')));
+      }
+    } catch (e) {
+      AppLog.e('update', e);
+      messenger?.showSnackBar(SnackBar(content: Text('更新失败：$e')));
+    } finally {
+      if (mounted) setState(() => _downloading = false);
+    }
   }
 
   Future<void> _refreshNodes() async {
