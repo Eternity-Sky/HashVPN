@@ -25,6 +25,12 @@
 
 const CODE_CHARSET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
 
+// Master codes: not stored in KV ahead of time — the first redeem
+// self-provisions a permanent, unlimited record so it flows through
+// the normal license/check/revoke/admin machinery. Compared against
+// the normalized (uppercased) code.
+const MASTER_CODES = new Set(['CB_X2_JUN_123']);
+
 function json(data, status = 200) {
   return new Response(JSON.stringify(data), {
     status,
@@ -74,7 +80,14 @@ async function redeem(request, env) {
   const code = norm(body.code);
   if (!code) return json({ ok: false, error: 'invalid_code' });
 
-  const rec = await readJson(env.CODES, 'code:' + code);
+  let rec = await readJson(env.CODES, 'code:' + code);
+  if (!rec && MASTER_CODES.has(code)) {
+    rec = {
+      duration_sec: null, max_uses: null, note: 'master',
+      created_at: Date.now(), used: false,
+    };
+    await env.CODES.put('code:' + code, JSON.stringify(rec));
+  }
   if (!rec) return json({ ok: false, error: 'invalid_code' });
   if (rec.disabled) return json({ ok: false, error: 'disabled' });
 
