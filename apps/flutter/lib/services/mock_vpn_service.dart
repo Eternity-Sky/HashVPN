@@ -23,7 +23,7 @@ class MockVpnService implements VpnService {
   bool get isMock => true;
 
   @override
-  Future<void> connect(NodeConfig node) async {
+  Future<void> connect(NodeConfig node, {bool ruleMode = false}) async {
     if (_state != VpnState.disconnected &&
         _state != VpnState.error) {
       return;

@@ -131,7 +131,28 @@ class _HomePageState extends State<HomePage> {
                     ),
                   ),
                 ),
-                const SizedBox(height: 36),
+                const SizedBox(height: 14),
+                if (!c.isMock)
+                  SegmentedButton<bool>(
+                    segments: const [
+                      ButtonSegment(
+                          value: false,
+                          label: Text('Global', style: TextStyle(fontSize: 12)),
+                          icon: Icon(Icons.public, size: 14)),
+                      ButtonSegment(
+                          value: true,
+                          label: Text('Rule', style: TextStyle(fontSize: 12)),
+                          icon: Icon(Icons.alt_route, size: 14)),
+                    ],
+                    selected: {c.ruleMode},
+                    onSelectionChanged: (s) =>
+                        c.setRuleMode(s.first),
+                    style: const ButtonStyle(
+                      visualDensity: VisualDensity.compact,
+                      tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                    ),
+                  ),
+                const SizedBox(height: 20),
                 StatsGrid(
                   downRate: downRate,
                   upRate: upRate,

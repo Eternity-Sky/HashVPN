@@ -472,7 +472,13 @@ pub fn generate_check_config(
         "outbounds": outbounds,
         "route": {
             "default_domain_resolver": "local",
-            "rules": [{ "action": "sniff" }],
+            // Hijack DNS first: without this, port-53 packets are
+            // forwarded as ordinary UDP through the proxy and DNS
+            // breaks (or leaks to the upstream resolver).
+            "rules": [
+                { "protocol": "dns", "action": "hijack-dns" },
+                { "action": "sniff" },
+            ],
             "final": "proxy",
             "auto_detect_interface": true,
         },

@@ -15,11 +15,12 @@ import 'vpn_service.dart';
 /// [VpnState.connected]. Traffic/speed come from the Clash API polled
 /// every second; latency prefers the real proxy RTT.
 class FfiVpnService implements VpnService {
-  FfiVpnService({this.mode = 'tun'});
+  FfiVpnService({this.mode = 'system'});
 
-  /// "tun" = full system tunnel via the elevated helper (product
-  /// default, one UAC prompt per connect). "mixed" = local 127.0.0.1
-  /// proxy — development/diagnostic mode only.
+  /// "system" = mixed local proxy + Windows system proxy (product
+  /// default, no admin). "system_rule" variant is selected per-connect
+  /// via [connect]'s ruleMode. "mixed" = local proxy only (dev).
+  /// "tun" = full tunnel (needs privileges, kept for future use).
   final String mode;
 
   final _events = StreamController<VpnEvent>.broadcast();
@@ -28,6 +29,7 @@ class FfiVpnService implements VpnService {
   int _statFailures = 0;
   int _reconnectAttempts = 0;
   bool _disconnecting = false;
+  bool _ruleMode = false;
 
   static const _maxReconnectAttempts = 5;
   static const _statsInterval = Duration(seconds: 1);
@@ -53,21 +55,26 @@ class FfiVpnService implements VpnService {
   }
 
   @override
-  Future<void> connect(NodeConfig node) async {
+  Future<void> connect(NodeConfig node, {bool ruleMode = false}) async {
     _disconnecting = false;
     _node = node;
+    _ruleMode = ruleMode;
     _reconnectAttempts = 0;
     _statFailures = 0;
+    // Engine mode: "system"/"system_rule" drive the WinINET proxy;
+    // "mixed"/"tun" pass through unchanged for dev/future use.
+    final effMode =
+        mode == 'system' ? (ruleMode ? 'system_rule' : 'system') : mode;
     // TUN needs elevation: surface the permission phase before the
     // UAC prompt appears inside the native call.
-    if (mode == 'tun' && !await HashVpnCore.isElevated()) {
+    if (effMode == 'tun' && !await HashVpnCore.isElevated()) {
       _events.add(const VpnStateEvent(VpnState.requestingPermission));
     }
     _events.add(const VpnStateEvent(VpnState.connecting));
     try {
       final res = await HashVpnCore.connect(
         jsonEncode(node.toJson()),
-        mode: mode,
+        mode: effMode,
       );
       if (res['ok'] != true) {
         throw CoreException(
@@ -132,9 +139,11 @@ class FfiVpnService implements VpnService {
     await Future.delayed(
         Duration(seconds: _reconnectAttempts.clamp(1, 5)));
     try {
+      final effMode =
+          mode == 'system' ? (_ruleMode ? 'system_rule' : 'system') : mode;
       await HashVpnCore.connect(
         jsonEncode(node.toJson()),
-        mode: mode,
+        mode: effMode,
       );
       _reconnectAttempts = 0;
       _statFailures = 0;

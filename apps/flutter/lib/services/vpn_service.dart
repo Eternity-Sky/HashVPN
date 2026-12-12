@@ -37,7 +37,9 @@ abstract class VpnService {
 
   /// Begin connecting with [node]. Must only succeed when the real
   /// tunnel is up; implementations must not fake success.
-  Future<void> connect(NodeConfig node);
+  /// [ruleMode] selects the routing policy where supported
+  /// (global = proxy everything, rule = bypass intranet/CN domains).
+  Future<void> connect(NodeConfig node, {bool ruleMode = false});
 
   Future<void> disconnect();
 

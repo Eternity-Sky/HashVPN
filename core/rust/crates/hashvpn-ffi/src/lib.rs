@@ -241,18 +241,26 @@ pub unsafe extern "C" fn hashvpn_connect(
         Ok(n) => n,
         Err(e) => return error_json("connect", &e.to_string()),
     };
-    let mode = if options_json.is_null() {
-        ProxyMode::Mixed
+    let mode_raw = if options_json.is_null() {
+        None
     } else {
-        match cstr_to_str(options_json)
+        cstr_to_str(options_json)
             .ok()
             .and_then(|raw| serde_json::from_str::<serde_json::Value>(raw).ok())
             .and_then(|v| v.get("mode").and_then(|m| m.as_str()).map(|s| s.to_string()))
-            .as_deref()
-        {
-            Some("tun") => ProxyMode::Tun,
-            _ => ProxyMode::Mixed,
-        }
+    };
+    // "system" = mixed proxy + WinINET system proxy (global);
+    // "system_rule" = same but with intranet/CN bypass list.
+    // Both run the proven mixed inbound — no TUN, no admin needed.
+    let sys_rule = match mode_raw.as_deref() {
+        Some("system_rule") => Some(true),
+        Some("system") => Some(false),
+        _ => None,
+    };
+    let mode = if mode_raw.as_deref() == Some("tun") {
+        ProxyMode::Tun
+    } else {
+        ProxyMode::Mixed
     };
     if mode == ProxyMode::Tun {
         #[cfg(windows)]
@@ -269,7 +277,12 @@ pub unsafe extern "C" fn hashvpn_connect(
             return error_json("connect", "tun mode unsupported on this platform");
         }
     }
-    match with_manager(|m| {
+    // A connect that is NOT a system-proxy mode must not leave our
+    // proxy override behind (e.g. user switched modes).
+    if sys_rule.is_none() && SYS_PROXY_ON.swap(false, std::sync::atomic::Ordering::SeqCst) {
+        let _ = clear_system_proxy();
+    }
+    let start_result = with_manager(|m| {
         // Restart semantics: a second connect (node switch,
         // reconnect) replaces the running session instead of
         // failing with "already running".
@@ -279,13 +292,44 @@ pub unsafe extern "C" fn hashvpn_connect(
             m.start(&node, mode)?;
         }
         Ok(m.status())
-    }) {
+    });
+    match start_result {
         Ok(st) => {
+            if let Some(rule) = sys_rule {
+                // Point the system proxy at the fresh mixed port —
+                // restart may have allocated a new one.
+                let addr = st.proxy_addr.clone().unwrap_or_default();
+                let bypass = if rule { BYPASS_RULE } else { BYPASS_GLOBAL };
+                match set_system_proxy(&addr, bypass) {
+                    Ok(()) => {
+                        SYS_PROXY_ON.store(true, std::sync::atomic::Ordering::SeqCst);
+                        let mut v = serde_json::to_value(&st)
+                            .unwrap_or_else(|_| serde_json::json!({}));
+                        v["ok"] = serde_json::json!(true);
+                        return to_cstring(&v);
+                    }
+                    Err(e) => {
+                        // Roll back: don't leave a half-configured
+                        // session running with a dead proxy setting.
+                        let _ = with_manager(|m| m.stop());
+                        return error_json("connect", format!("system proxy: {}", e));
+                    }
+                }
+            }
             let mut v = serde_json::to_value(&st).unwrap_or_else(|_| serde_json::json!({}));
             v["ok"] = serde_json::json!(true);
             to_cstring(&v)
         }
-        Err(ptr) => ptr,
+        Err(ptr) => {
+            // Session failed — make sure we didn't leave a stale
+            // system proxy pointing at a dead port.
+            if sys_rule.is_some()
+                && SYS_PROXY_ON.swap(false, std::sync::atomic::Ordering::SeqCst)
+            {
+                let _ = clear_system_proxy();
+            }
+            ptr
+        }
     }
 }
 
@@ -294,6 +338,9 @@ pub unsafe extern "C" fn hashvpn_connect(
 /// otherwise stop the in-process mixed session.
 #[no_mangle]
 pub extern "C" fn hashvpn_disconnect() -> *mut c_char {
+    if SYS_PROXY_ON.swap(false, std::sync::atomic::Ordering::SeqCst) {
+        let _ = clear_system_proxy();
+    }
     let has_helper = HELPER.lock().unwrap().is_some();
     if has_helper {
         let r = helper_cmd("shutdown", serde_json::json!({}));
@@ -785,6 +832,89 @@ pub extern "C" fn hashvpn_is_elevated() -> c_int {
     {
         1
     }
+}
+
+// ---- Windows system proxy (product path: mixed + WinINET proxy) ----
+//
+// "system"/"system_rule" modes run the proven local mixed inbound
+// and point the per-user WinINET proxy (HKCU registry — no admin)
+// at it. "rule" adds a bypass list for LAN/intranet/CN domains.
+
+static SYS_PROXY_ON: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
+
+const BYPASS_GLOBAL: &str = "<local>";
+const BYPASS_RULE: &str = "localhost;127.*;10.*;172.16.*;172.17.*;172.18.*;172.19.*;172.20.*;172.21.*;172.22.*;172.23.*;172.24.*;172.25.*;172.26.*;172.27.*;172.28.*;172.29.*;172.30.*;172.31.*;192.168.*;<local>;*.local;*.lan;*.home.arpa;*.cn;*.com.cn;*.net.cn;*.org.cn;*.edu.cn;*.gov.cn;*.ac.cn;*.mil.cn";
+
+#[cfg(windows)]
+fn internet_settings_notify() {
+    use windows_sys::Win32::Networking::WinInet::{
+        InternetSetOptionW, INTERNET_OPTION_REFRESH, INTERNET_OPTION_SETTINGS_CHANGED,
+    };
+    unsafe {
+        // Tell WinINET to reload proxy settings so apps pick them up
+        // without restart.
+        InternetSetOptionW(
+            std::ptr::null_mut(),
+            INTERNET_OPTION_SETTINGS_CHANGED,
+            std::ptr::null(),
+            0,
+        );
+        InternetSetOptionW(
+            std::ptr::null_mut(),
+            INTERNET_OPTION_REFRESH,
+            std::ptr::null(),
+            0,
+        );
+    }
+}
+
+#[cfg(windows)]
+fn set_system_proxy(server: &str, bypass: &str) -> Result<(), String> {
+    use winreg::enums::HKEY_CURRENT_USER;
+    use winreg::RegKey;
+    let hkcu = RegKey::predef(HKEY_CURRENT_USER);
+    let (key, _) = hkcu
+        .create_subkey(
+            r"Software\Microsoft\Windows\CurrentVersion\Internet Settings",
+        )
+        .map_err(|e| format!("registry open: {}", e))?;
+    key.set_value("ProxyEnable", &1u32)
+        .map_err(|e| format!("ProxyEnable: {}", e))?;
+    key.set_value("ProxyServer", &server)
+        .map_err(|e| format!("ProxyServer: {}", e))?;
+    key.set_value("ProxyOverride", &bypass)
+        .map_err(|e| format!("ProxyOverride: {}", e))?;
+    internet_settings_notify();
+    Ok(())
+}
+
+#[cfg(windows)]
+fn clear_system_proxy() -> Result<(), String> {
+    use winreg::enums::HKEY_CURRENT_USER;
+    use winreg::RegKey;
+    let hkcu = RegKey::predef(HKEY_CURRENT_USER);
+    let key = hkcu
+        .open_subkey_with_flags(
+            r"Software\Microsoft\Windows\CurrentVersion\Internet Settings",
+            winreg::enums::KEY_SET_VALUE,
+        )
+        .map_err(|e| format!("registry open: {}", e))?;
+    key.set_value("ProxyEnable", &0u32)
+        .map_err(|e| format!("ProxyEnable: {}", e))?;
+    let _ = key.delete_value("ProxyServer");
+    let _ = key.delete_value("ProxyOverride");
+    internet_settings_notify();
+    Ok(())
+}
+
+#[cfg(not(windows))]
+fn set_system_proxy(_s: &str, _b: &str) -> Result<(), String> {
+    Err("system proxy unsupported on this platform".into())
+}
+#[cfg(not(windows))]
+fn clear_system_proxy() -> Result<(), String> {
+    Ok(())
 }
 
 /// Free a string returned by any `hashvpn_*` function that returns

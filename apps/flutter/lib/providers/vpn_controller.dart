@@ -28,6 +28,7 @@ class VpnController extends ChangeNotifier {
   int? _latencyMs;
   DateTime? _connectedAt;
   Timer? _tick;
+  bool _ruleMode = false;
 
   VpnState get state => _state;
   SpeedSample get speed => _speed;
@@ -36,6 +37,14 @@ class VpnController extends ChangeNotifier {
   NodeConfig? get selectedNode => _selectedNode;
   int? get latencyMs => _latencyMs;
   bool get isMock => _service.isMock;
+  bool get ruleMode => _ruleMode;
+
+  /// Global = proxy everything; rule = bypass intranet/CN domains.
+  void setRuleMode(bool rule) {
+    if (_ruleMode == rule) return;
+    _ruleMode = rule;
+    notifyListeners();
+  }
 
   Duration? get duration {
     final at = _connectedAt;
@@ -78,7 +87,7 @@ class VpnController extends ChangeNotifier {
       return;
     }
     try {
-      await _service.connect(node);
+      await _service.connect(node, ruleMode: _ruleMode);
     } catch (e) {
       _state = VpnState.error;
       _error = e.toString();
@@ -119,7 +128,7 @@ class VpnController extends ChangeNotifier {
     // Switching nodes while connected restarts the tunnel on the new
     // node — otherwise stats/ping would keep describing the old node.
     if (wasConnected) {
-      unawaited(_service.connect(node));
+      unawaited(_service.connect(node, ruleMode: _ruleMode));
     }
   }
 
