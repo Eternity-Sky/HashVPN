@@ -61,6 +61,11 @@ class FfiVpnService implements VpnService {
     _ruleMode = ruleMode;
     _reconnectAttempts = 0;
     _statFailures = 0;
+    // Stop stats polling during (re)connect: each poll is an FFI
+    // call that queues on the core mutex — a slow restart would
+    // otherwise back up ~1 call/sec and delay connect/disconnect.
+    _statsTimer?.cancel();
+    _statsTimer = null;
     // Engine mode: "system"/"system_rule" drive the WinINET proxy;
     // "mixed"/"tun" pass through unchanged for dev/future use.
     final effMode =
@@ -135,6 +140,9 @@ class FfiVpnService implements VpnService {
     }
     _reconnectAttempts++;
     _events.add(const VpnStateEvent(VpnState.reconnecting));
+    // Pause stats polling while the core mutex is busy restarting.
+    _statsTimer?.cancel();
+    _statsTimer = null;
     // Linear-ish backoff: 1s,2s,3s... capped at 5s.
     await Future.delayed(
         Duration(seconds: _reconnectAttempts.clamp(1, 5)));
@@ -148,6 +156,7 @@ class FfiVpnService implements VpnService {
       _reconnectAttempts = 0;
       _statFailures = 0;
       _events.add(const VpnStateEvent(VpnState.connected));
+      _startStatsPolling();
     } catch (_) {
       if (_reconnectAttempts >= _maxReconnectAttempts) {
         _events.add(const VpnErrorEvent('reconnect failed'));
