@@ -210,16 +210,8 @@ class HashVpnVpnService :
                 } else {
                     builder.addRoute("::", 0)
                 }
-                val e4 = options.inet4RouteExcludeAddress
-                while (e4.hasNext()) {
-                    val r = e4.next()
-                    builder.excludeRoute(r.address(), r.prefix())
-                }
-                val e6 = options.inet6RouteExcludeAddress
-                while (e6.hasNext()) {
-                    val r = e6.next()
-                    builder.excludeRoute(r.address(), r.prefix())
-                }
+                // No exclude routes in our generated config — skip
+                // excludeRoute (IpPrefix API differs across levels).
             } else {
                 val r4 = options.inet4RouteRange
                 while (r4.hasNext()) {

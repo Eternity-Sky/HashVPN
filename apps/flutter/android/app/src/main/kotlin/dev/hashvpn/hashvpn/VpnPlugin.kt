@@ -12,6 +12,7 @@ import io.flutter.embedding.engine.plugins.activity.ActivityPluginBinding
 import io.flutter.plugin.common.EventChannel
 import io.flutter.plugin.common.MethodCall
 import io.flutter.plugin.common.MethodChannel
+import io.flutter.plugin.common.PluginRegistry
 
 /**
  * MethodChannel "hashvpn/vpn" + EventChannel "hashvpn/vpn_events".
@@ -22,7 +23,7 @@ class VpnPlugin :
     MethodChannel.MethodCallHandler,
     EventChannel.StreamHandler,
     ActivityAware,
-    ActivityPluginBinding.ActivityResultListener {
+    PluginRegistry.ActivityResultListener {
 
     companion object {
         private const val METHOD_CHANNEL = "hashvpn/vpn"
