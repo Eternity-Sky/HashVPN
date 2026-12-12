@@ -524,34 +524,28 @@ impl SingBoxManager {
         };
 
         let url = format!("{}/traffic", api.0);
-        match http::http_get(&url, Some(&api.1), Duration::from_secs(3)) {
+        // /traffic is a chunked JSON stream — take the first object.
+        match http::http_get_first_json(&url, Some(&api.1), Duration::from_secs(2)) {
             Ok(body) => {
                 if let Ok(v) = serde_json::from_str::<Value>(&body) {
-                    let up = v["up"].as_u64().unwrap_or(0);
-                    let down = v["down"].as_u64().unwrap_or(0);
+                    // Clash-compatible /traffic returns current RATES
+                    // (bytes/sec), not cumulative counters.
+                    let up_bps = v["up"].as_u64().unwrap_or(0);
+                    let down_bps = v["down"].as_u64().unwrap_or(0);
                     let now = Instant::now();
-                    let mut down_bps = 0u64;
-                    let mut up_bps = 0u64;
-                    if let Some((pu, pd, pt)) = g.last_traffic {
-                        let dt = now.duration_since(pt).as_secs_f64().max(0.001);
-                        down_bps = ((down.saturating_sub(pd)) as f64 / dt) as u64;
-                        up_bps = ((up.saturating_sub(pu)) as f64 / dt) as u64;
-                    }
-                    g.last_traffic = Some((up, down, now));
-                    // session_* mirror the cumulative Clash counters;
-                    // total_* accumulate positive deltas so reconnects
-                    // never double count.
-                    if let Some((pu, pd)) = g.prev_cumulative {
-                        g.total_up = g
-                            .total_up
-                            .saturating_add(up.saturating_sub(pu));
-                        g.total_down = g
-                            .total_down
-                            .saturating_add(down.saturating_sub(pd));
-                    }
-                    g.prev_cumulative = Some((up, down));
-                    g.session_down = down;
-                    g.session_up = up;
+                    // last_traffic stores (up_bps, down_bps, ts) — reuse
+                    // the timestamp slot to integrate rates into bytes.
+                    let dt = g
+                        .last_traffic
+                        .map(|(_, _, t)| now.duration_since(t).as_secs_f64())
+                        .unwrap_or(0.0);
+                    let add_up = (up_bps as f64 * dt) as u64;
+                    let add_down = (down_bps as f64 * dt) as u64;
+                    g.session_up = g.session_up.saturating_add(add_up);
+                    g.session_down = g.session_down.saturating_add(add_down);
+                    g.total_up = g.total_up.saturating_add(add_up);
+                    g.total_down = g.total_down.saturating_add(add_down);
+                    g.last_traffic = Some((up_bps, down_bps, now));
                     SessionStats {
                         running: true,
                         connected: true,
@@ -559,8 +553,8 @@ impl SingBoxManager {
                         api_base: g.api_base.clone(),
                         pid: g.child.as_ref().map(|c| c.id()),
                         uptime_ms: g.started_at.map(|t| t.elapsed().as_millis()),
-                        session_down: down,
-                        session_up: up,
+                        session_down: g.session_down,
+                        session_up: g.session_up,
                         total_down: g.total_down,
                         total_up: g.total_up,
                         down_bps,

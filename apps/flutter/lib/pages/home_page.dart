@@ -7,7 +7,6 @@ import '../providers/node_catalog_controller.dart';
 import '../providers/vpn_controller.dart';
 import '../utils/format.dart';
 import '../widgets/connect_button.dart';
-import '../widgets/node_picker_sheet.dart';
 import '../widgets/stats_grid.dart';
 import 'settings_page.dart';
 
@@ -20,26 +19,65 @@ class HomePage extends StatefulWidget {
 }
 
 class _HomePageState extends State<HomePage> {
+  NodeCatalogController? _nodesCtl;
+
+  /// Fully-automatic node selection: pick the node with the best
+  /// measured proxy latency; fall back to the catalog default.
+  /// Users cannot pick nodes — the app decides.
+  void _autoSelect() {
+    final c = context.read<VpnController>();
+    final ctl = context.read<NodeCatalogController>();
+    final catalog = ctl.catalog;
+    if (catalog == null) return;
+    // Never switch nodes while a session is up.
+    if (c.state != VpnState.disconnected && c.state != VpnState.error) {
+      return;
+    }
+    NodeConfig? best;
+    int? bestMs;
+    for (final n in catalog.nodes) {
+      final ms = ctl.checkResults[n.id]?.proxyDelayMs;
+      if (ms != null && (bestMs == null || ms < bestMs)) {
+        best = n;
+        bestMs = ms;
+      }
+    }
+    final pick = best ?? catalog.defaultNode;
+    if (pick == null) return;
+    if (c.selectedNode?.id != pick.id) {
+      c.selectNode(pick);
+    } else if (c.selectedNode != null && c.latencyMs == null) {
+      // Same node but no latency yet — refresh the probe.
+      c.selectNode(pick);
+    }
+  }
+
   @override
   void initState() {
     super.initState();
-    // Select the catalog default node once, after first frame.
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      final c = context.read<VpnController>();
-      final catalog = context.read<NodeCatalogController>().catalog;
-      if (c.selectedNode == null && catalog != null) {
-        final pick = catalog.defaultNode;
-        if (pick != null) c.selectNode(pick);
-      }
+      _autoSelect();
+      // Re-evaluate when the background node check finishes.
+      _nodesCtl = context.read<NodeCatalogController>();
+      _nodesCtl!.addListener(_onCatalogChanged);
     });
+  }
+
+  void _onCatalogChanged() {
+    final ctl = _nodesCtl;
+    if (ctl == null || ctl.checking) return;
+    _autoSelect();
+  }
+
+  @override
+  void dispose() {
+    _nodesCtl?.removeListener(_onCatalogChanged);
+    super.dispose();
   }
 
   @override
   Widget build(BuildContext context) {
     final c = context.watch<VpnController>();
-    final nodesCtl = context.watch<NodeCatalogController>();
-    final catalog = nodesCtl.catalog;
-    final nodes = catalog?.nodes ?? const <NodeConfig>[];
     final theme = Theme.of(context);
     final node = c.selectedNode;
     final connected = c.state == VpnState.connected;
@@ -96,38 +134,14 @@ class _HomePageState extends State<HomePage> {
                     ),
                   ),
                 const SizedBox(height: 10),
-                InkWell(
-                  borderRadius: BorderRadius.circular(8),
-                  onTap: nodes.isEmpty
-                      ? null
-                      : () => showNodePicker(
-                            context,
-                            nodes: nodes,
-                            selectedId: node?.id,
-                            latencyMs: c.latencyMs,
-                            checkResults: nodesCtl.checkResults,
-                            onSelect: c.selectNode,
-                          ),
-                  child: Padding(
-                    padding: const EdgeInsets.symmetric(
-                        horizontal: 12, vertical: 6),
-                    child: Row(
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        Flexible(
-                          child: Text(
-                            node?.name ?? 'No node',
-                            overflow: TextOverflow.ellipsis,
-                            style: theme.textTheme.bodyMedium?.copyWith(
-                              color: theme.colorScheme.onSurfaceVariant,
-                            ),
-                          ),
-                        ),
-                        if (nodes.isNotEmpty)
-                          Icon(Icons.expand_more_rounded,
-                              size: 18,
-                              color: theme.colorScheme.onSurfaceVariant),
-                      ],
+                Padding(
+                  padding: const EdgeInsets.symmetric(
+                      horizontal: 12, vertical: 6),
+                  child: Text(
+                    node?.name ?? 'No node',
+                    overflow: TextOverflow.ellipsis,
+                    style: theme.textTheme.bodyMedium?.copyWith(
+                      color: theme.colorScheme.onSurfaceVariant,
                     ),
                   ),
                 ),

@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/foundation.dart';
 
 import '../models/node.dart';
@@ -35,6 +37,14 @@ class NodeCatalogController extends ChangeNotifier {
     try {
       _catalog = await NodeRepository.load();
       _checkResults = await NodeCheckService.loadResults();
+      // Fully-automatic mode: refresh measurements in the background
+      // when we have none or they're stale (>24h). Never blocks UI.
+      final stale = _checkResults.values.every(
+          (r) => DateTime.now().millisecondsSinceEpoch - r.checkedAt >
+              const Duration(hours: 24).inMilliseconds);
+      if (_checkResults.isEmpty || stale) {
+        unawaited(runNodeCheck());
+      }
     } catch (e) {
       _error = e.toString();
       _catalog = null;
