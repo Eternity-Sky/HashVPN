@@ -28,6 +28,7 @@ Future<void> main() async {
     AppLog.e('platform', error, stack);
     return true;
   };
+  await AppLog.restore();
   AppLog.i('app', 'HashVPN starting');
   // Remove *.old leftovers from an in-place update (previous process
   // has exited, so the files are no longer locked).

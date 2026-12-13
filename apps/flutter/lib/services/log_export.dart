@@ -10,6 +10,7 @@ import 'app_log.dart';
 /// Used by Settings and by the activation page (pre-license, where
 /// network failures are the main thing to diagnose).
 Future<void> exportDiagnosticsLog() async {
+  await AppLog.flush();
   final sb = StringBuffer()
     ..writeln('# HashVPN diagnostic log')
     ..writeln();

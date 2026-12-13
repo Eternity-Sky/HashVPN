@@ -6,6 +6,7 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+import '../services/app_log.dart';
 import '../services/license_service.dart';
 
 enum LicensePhase {
@@ -111,32 +112,46 @@ class LicenseController extends ChangeNotifier {
 
     if (_licenseId == null) {
       _phase = LicensePhase.needCode;
+      AppLog.i('lic', 'init -> needCode (no stored license)');
       notifyListeners();
       return;
     }
+    AppLog.i('lic', 'init -> refresh (license ${_licenseId!.substring(0, 8)}…)');
     await refresh();
     _timer ??= Timer.periodic(_checkInterval, (_) => refresh());
   }
 
   /// Redeem [code]; throws [LicenseException] with a server error code.
   Future<void> activate(String code) async {
-    final res = await _service.redeem(code.trim(), device: _deviceId ?? '');
-    if (!res.ok || res.licenseId == null) {
-      throw LicenseException(res.error ?? 'invalid');
+    AppLog.i('lic', 'redeem attempt (code ${code.trim()})');
+    try {
+      final res = await _service.redeem(code.trim(), device: _deviceId ?? '');
+      if (!res.ok || res.licenseId == null) {
+        AppLog.w('lic', 'redeem rejected: ${res.error ?? 'invalid'}');
+        throw LicenseException(res.error ?? 'invalid');
+      }
+      AppLog.i('lic', 'redeem ok: license=${res.licenseId} '
+          'expiresAt=${res.expiresAt}');
+      _code = code.trim().toUpperCase();
+      _licenseId = res.licenseId;
+      _expiresAt = res.expiresAt ?? -1;
+      _lastOkCheck = DateTime.now();
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setString(_kCode, _code!);
+      await prefs.setString(_kId, _licenseId!);
+      await prefs.setInt(_kExp, _expiresAt);
+      await prefs.setInt(_kLastOk, _lastOkCheck!.millisecondsSinceEpoch);
+      _phase = LicensePhase.active;
+      _lockReason = null;
+      _timer ??= Timer.periodic(_checkInterval, (_) => refresh());
+      notifyListeners();
+    } on LicenseException catch (e) {
+      AppLog.e('lic', 'redeem failed: ${e.code}');
+      rethrow;
+    } catch (e) {
+      AppLog.e('lic', 'redeem failed: $e');
+      rethrow;
     }
-    _code = code.trim().toUpperCase();
-    _licenseId = res.licenseId;
-    _expiresAt = res.expiresAt ?? -1;
-    _lastOkCheck = DateTime.now();
-    final prefs = await SharedPreferences.getInstance();
-    await prefs.setString(_kCode, _code!);
-    await prefs.setString(_kId, _licenseId!);
-    await prefs.setInt(_kExp, _expiresAt);
-    await prefs.setInt(_kLastOk, _lastOkCheck!.millisecondsSinceEpoch);
-    _phase = LicensePhase.active;
-    _lockReason = null;
-    _timer ??= Timer.periodic(_checkInterval, (_) => refresh());
-    notifyListeners();
   }
 
   /// Ask the server whether the license is still valid. On network
@@ -151,6 +166,8 @@ class LicenseController extends ChangeNotifier {
     try {
       final res = await _service.check(id);
       if (!res.ok) throw const LicenseException('network');
+      AppLog.i('lic', 'check ok: active=${res.active} '
+          'revoked=${res.revoked} expiresAt=${res.expiresAt}');
       _lastOkCheck = DateTime.now();
       final prefs = await SharedPreferences.getInstance();
       await prefs.setInt(_kLastOk, _lastOkCheck!.millisecondsSinceEpoch);
@@ -165,8 +182,9 @@ class LicenseController extends ChangeNotifier {
         _phase = LicensePhase.locked;
         _lockReason = res.revoked == true ? '授权已被吊销' : '授权已过期';
       }
-    } on LicenseException {
+    } on LicenseException catch (e) {
       // Offline: honor the last known expiry within the grace window.
+      AppLog.w('lic', 'check failed: ${e.code}');
       final lastOk = _lastOkCheck;
       final graceOk = lastOk != null &&
           DateTime.now().difference(lastOk) < _offlineGrace;
@@ -176,9 +194,11 @@ class LicenseController extends ChangeNotifier {
       if (graceOk && notExpired) {
         _phase = LicensePhase.active;
         _lockReason = null;
+        AppLog.i('lic', 'offline grace: staying active');
       } else {
         _phase = LicensePhase.locked;
         _lockReason = '无法连接授权服务器，请联网后重试';
+        AppLog.w('lic', 'locked: grace expired or license expired');
       }
     }
     notifyListeners();

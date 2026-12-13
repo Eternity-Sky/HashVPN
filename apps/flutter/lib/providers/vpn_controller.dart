@@ -5,6 +5,7 @@ import 'package:flutter/foundation.dart';
 import '../models/connection_state.dart';
 import '../models/node.dart';
 import '../models/traffic_stats.dart';
+import '../services/app_log.dart';
 import '../services/vpn_service.dart';
 import '../services/vpn_service_factory.dart';
 
@@ -62,6 +63,7 @@ class VpnController extends ChangeNotifier {
   void _onEvent(VpnEvent e) {
     switch (e) {
       case VpnStateEvent(:final state):
+        if (state != _state) AppLog.i('vpn', 'state -> $state');
         _state = state;
         _error = null;
         if (state == VpnState.connected) {
@@ -80,6 +82,7 @@ class VpnController extends ChangeNotifier {
         _speed = speed;
         _stats = stats;
       case VpnErrorEvent(:final message):
+        AppLog.e('vpn', message);
         _state = VpnState.error;
         _error = message;
     }
@@ -96,6 +99,7 @@ class VpnController extends ChangeNotifier {
     try {
       await _service.connect(node, ruleMode: _ruleMode);
     } catch (e) {
+      AppLog.e('vpn', 'connect failed: $e');
       _state = VpnState.error;
       _error = e.toString();
       notifyListeners();
@@ -106,6 +110,7 @@ class VpnController extends ChangeNotifier {
     try {
       await _service.disconnect();
     } catch (e) {
+      AppLog.e('vpn', 'disconnect failed: $e');
       _error = e.toString();
       notifyListeners();
     }
