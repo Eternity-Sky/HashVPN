@@ -65,6 +65,12 @@ android {
                 keyPassword = keystoreProperties["keyPassword"] as String
                 storeFile = file(keystoreProperties["storeFile"] as String)
                 storePassword = keystoreProperties["storePassword"] as String
+                // Huawei/EMUI package installers fall back to JAR
+                // (v1) verification — a v2-only APK fails with
+                // "安装包不包含任何证书". Sign all schemes.
+                enableV1Signing = true
+                enableV2Signing = true
+                enableV3Signing = true
             }
         }
     }
