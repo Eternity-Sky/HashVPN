@@ -149,7 +149,7 @@ jobs:
         run: |
           mkdir -p apps/flutter/android/app/libs
           curl -fSL --retry 3 -o apps/flutter/android/app/libs/libbox.aar \
-            "https://gh-proxy.com/https://github.com/singbox-android/libbox/releases/download/1.14.7/libbox.aar"
+            "https://777.z321.cc.cd/https://github.com/singbox-android/libbox/releases/download/1.14.7/libbox.aar"
       - name: Setup Gradle cache
         uses: gradle/actions/setup-gradle@v4
       - uses: subosito/flutter-action@v2
@@ -315,7 +315,7 @@ jobs:
           cp artifacts/hashvpn-ios/HashVPN-unsigned.ipa "$SITE/hashvpn-ios.ipa"
 
           # version.json consumed by the app's update checker (no backend).
-          # Downloads go through GitHub Releases so gh-proxy.com can accelerate them.
+          # Downloads go through GitHub Releases so 777.z321.cc.cd can accelerate them.
           # Version is stamped per-run (0.1.<run_number>) so every build is
           # newer than the last — the in-app update check relies on this.
           VER="0.1.${{ github.run_number }}"
@@ -663,7 +663,7 @@ jobs:
       # NOTE: nothing is published to the license Worker anymore — the
       # domain is unreachable on some networks and KV writes cost quota
       # the license system needs. Downloads use GitHub Releases +
-      # gh-proxy mirrors; version.json lives on Pages + the release.
+      # mirror proxies; version.json lives on Pages + the release.
       - name: Publish GitHub Release
         uses: softprops/action-gh-release@v2
         with:

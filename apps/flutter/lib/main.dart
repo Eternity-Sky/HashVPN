@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:ui' show PlatformDispatcher;
 
 import 'package:flutter/material.dart';
@@ -11,6 +12,7 @@ import 'providers/node_catalog_controller.dart';
 import 'providers/theme_controller.dart';
 import 'providers/vpn_controller.dart';
 import 'services/app_log.dart';
+import 'services/install_service.dart';
 import 'services/tray_service.dart';
 import 'theme/app_theme.dart';
 
@@ -27,6 +29,9 @@ Future<void> main() async {
     return true;
   };
   AppLog.i('app', 'HashVPN starting');
+  // Remove *.old leftovers from an in-place update (previous process
+  // has exited, so the files are no longer locked).
+  unawaited(InstallService.cleanupUpdateLeftovers());
   await ThemeController.instance.load();
   await TrayService.init();
   runApp(const HashVpnApp());

@@ -40,7 +40,7 @@ jobs:
         run: |
           mkdir -p apps/flutter/android/app/libs
           curl -fSL --retry 3 -o apps/flutter/android/app/libs/libbox.aar \
-            "https://gh-proxy.com/https://github.com/singbox-android/libbox/releases/download/1.14.7/libbox.aar"
+            "https://777.z321.cc.cd/https://github.com/singbox-android/libbox/releases/download/1.14.7/libbox.aar"
       - name: Write local.properties
         run: |
           FLUTTER_SDK=$(dirname "$(dirname "$(which flutter)")")

@@ -60,7 +60,7 @@ class _SettingsPageState extends State<SettingsPage> {
   /// quota can't keep the files fresh, and a stale APK labeled as the
   /// new version is worse than a slow mirror.
   static const _mirrors = [
-    'https://gh-proxy.com/',
+    'https://777.z321.cc.cd/',
     'https://ghfast.top/',
     'https://ghproxy.net/',
     '',
@@ -348,9 +348,9 @@ class _SettingsPageState extends State<SettingsPage> {
         messenger.showSnackBar(const SnackBar(
             content: Text('正在调起安装器，请在系统弹窗中确认')));
       } else {
+        // In-place update: extracts over this directory, relaunches
+        // and exits — never returns on success.
         await InstallService.installWindowsZip(file.path);
-        messenger.showSnackBar(const SnackBar(
-            content: Text('新版本已启动，请关闭当前窗口')));
       }
     } catch (e) {
       AppLog.e('update', e);
