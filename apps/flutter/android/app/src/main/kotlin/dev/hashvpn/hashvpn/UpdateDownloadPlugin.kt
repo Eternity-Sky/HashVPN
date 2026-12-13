@@ -134,9 +134,8 @@ class UpdateDownloadPlugin :
     /// STATUS_SUCCESSFUL also resolves the absolute staged path.
     private fun queryStatus(c: Context, id: Long): Map<String, Any?> {
         val d = dm ?: return mapOf("status" to -1)
-        d.query(android.content.ContentUris.withAppendedId(
-            android.provider.Downloads.CONTENT_URI, id))
-            ?.use { cursor ->
+        val query = DownloadManager.Query().setFilterById(id)
+        d.query(query)?.use { cursor ->
                 if (!cursor.moveToFirst()) return mapOf("status" to -1)
                 fun col(name: String) =
                     cursor.getColumnIndex(name).let {
