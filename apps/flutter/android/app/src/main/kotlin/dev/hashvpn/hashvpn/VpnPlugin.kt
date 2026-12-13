@@ -164,7 +164,15 @@ class VpnPlugin :
                     result.error("bad_args", "path required", null)
                 } else {
                     try {
-                        val f = java.io.File(path)
+                        // Dart's systemTemp lands in code_cache/, which
+                        // FileProvider can't serve — copy into cacheDir
+                        // (covered by <cache-path> in file_paths.xml).
+                        var f = java.io.File(path)
+                        val local = java.io.File(ctx.cacheDir, f.name)
+                        if (f.absolutePath != local.absolutePath) {
+                            f.copyTo(local, overwrite = true)
+                            f = local
+                        }
                         val uri = androidx.core.content.FileProvider.getUriForFile(
                             ctx, "${ctx.packageName}.fileprovider", f)
                         val i = Intent(Intent.ACTION_VIEW)
