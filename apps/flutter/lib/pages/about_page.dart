@@ -6,6 +6,7 @@ import 'package:flutter/material.dart';
 import 'package:package_info_plus/package_info_plus.dart';
 
 import '../core/hashvpn_core.dart';
+import '../pages/developer_page.dart';
 import '../services/app_log.dart';
 import '../services/install_service.dart';
 import '../services/log_export.dart';
@@ -52,6 +53,30 @@ class _AboutPageState extends State<AboutPage> {
 
   bool _checkingUpdate = false;
   bool _downloading = false;
+
+  // Easter egg: tapping the version number repeatedly unlocks the
+  // developer entry with an animation.
+  static const _unlockTaps = 5;
+  static const _unlockWindow = Duration(seconds: 2);
+  int _versionTaps = 0;
+  DateTime _lastVersionTap = DateTime.fromMillisecondsSinceEpoch(0);
+  bool _devUnlocked = false;
+
+  void _onVersionTap() {
+    if (_devUnlocked) return;
+    final now = DateTime.now();
+    if (now.difference(_lastVersionTap) > _unlockWindow) {
+      _versionTaps = 0;
+    }
+    _lastVersionTap = now;
+    _versionTaps++;
+    if (_versionTaps >= _unlockTaps) {
+      _devUnlocked = true;
+      ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('已解锁开发者入口')));
+    }
+    setState(() {});
+  }
 
   /// Download mirrors for github.com release assets — first reachable
   /// wins. Our Worker /dl/* is intentionally NOT used: its KV write
@@ -371,12 +396,16 @@ class _AboutPageState extends State<AboutPage> {
               future: _pkgInfo,
               builder: (_, snap) {
                 final pkg = snap.data;
-                return Text(
-                  pkg == null
-                      ? '版本加载中…'
-                      : '版本 ${pkg.version} (${pkg.buildNumber})',
-                  style: theme.textTheme.bodySmall?.copyWith(
-                      color: theme.colorScheme.onSurfaceVariant),
+                return GestureDetector(
+                  behavior: HitTestBehavior.opaque,
+                  onTap: _onVersionTap, // easter egg: unlock developer entry
+                  child: Text(
+                    pkg == null
+                        ? '版本加载中…'
+                        : '版本 ${pkg.version} (${pkg.buildNumber})',
+                    style: theme.textTheme.bodySmall?.copyWith(
+                        color: theme.colorScheme.onSurfaceVariant),
+                  ),
                 );
               },
             ),
@@ -444,10 +473,38 @@ class _AboutPageState extends State<AboutPage> {
               ),
             ),
           ),
-          ListTile(
-            leading: const Icon(Icons.person_outline_rounded, size: 20),
-            title: const Text('开发者'),
-            subtitle: const Text('Bilibili/小红书：Ha哈希sh（UID：3706935941532115）'),
+          // Easter egg: developer entry — unlocked by tapping the version
+          // number several times; animates in when unlocked.
+          AnimatedSize(
+            duration: const Duration(milliseconds: 350),
+            curve: Curves.easeOutCubic,
+            alignment: Alignment.topCenter,
+            child: _devUnlocked
+                ? Card(
+                    margin: const EdgeInsets.symmetric(
+                        horizontal: 16, vertical: 8),
+                    clipBehavior: Clip.antiAlias,
+                    child: ListTile(
+                      leading: CircleAvatar(
+                        backgroundColor: theme.colorScheme.primaryContainer,
+                        child: Icon(Icons.person_rounded,
+                            size: 20,
+                            color: theme.colorScheme.onPrimaryContainer),
+                      ),
+                      title: const Text('开发者'),
+                      subtitle: const Text('Ha哈希sh'),
+                      trailing: const Icon(Icons.chevron_right_rounded,
+                          size: 20),
+                      onTap: () {
+                        Navigator.of(context).push(
+                          MaterialPageRoute(
+                            builder: (_) => const DeveloperPage(),
+                          ),
+                        );
+                      },
+                    ),
+                  )
+                : const SizedBox.shrink(),
           ),
         ],
       ),
