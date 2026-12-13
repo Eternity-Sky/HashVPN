@@ -8,6 +8,7 @@ import 'package:package_info_plus/package_info_plus.dart';
 import '../core/hashvpn_core.dart';
 import '../pages/developer_page.dart';
 import '../services/app_log.dart';
+import '../services/background_download_service.dart';
 import '../services/install_service.dart';
 import '../services/log_export.dart';
 import '../services/update_service.dart';
@@ -30,6 +31,48 @@ class _AboutPageState extends State<AboutPage> {
     super.initState();
     _pkgInfo = PackageInfo.fromPlatform();
     _coreInfo = _loadCoreInfo();
+    unawaited(_resumePendingUpdate());
+  }
+
+  /// Picks up an update download that outlived the previous process
+  /// (DownloadManager keeps running after the app is killed). If it
+  /// finished while we were away, offer to install immediately.
+  Future<void> _resumePendingUpdate() async {
+    if (!Platform.isAndroid) return;
+    try {
+      final p = await BackgroundDownloadService.pending();
+      if (p == null || !mounted) return;
+      final s = await BackgroundDownloadService.status(p.id);
+      if (!mounted) return;
+      if (s.status == BackgroundDownloadService.statusSuccessful &&
+          s.path != null &&
+          File(s.path!).existsSync()) {
+        final go = await showDialog<bool>(
+          context: context,
+          builder: (ctx) => AlertDialog(
+            title: const Text('更新已下载完成'),
+            content: const Text('上次的版本更新已在后台下载完成，是否现在安装？'),
+            actions: [
+              TextButton(
+                onPressed: () => Navigator.of(ctx).pop(false),
+                child: const Text('稍后'),
+              ),
+              FilledButton(
+                onPressed: () => Navigator.of(ctx).pop(true),
+                child: const Text('立即安装'),
+              ),
+            ],
+          ),
+        );
+        if (go == true && mounted) {
+          await InstallService.installApk(s.path!);
+          await BackgroundDownloadService.clearPending();
+        }
+      } else if (s.status == BackgroundDownloadService.statusFailed ||
+          s.status == -1) {
+        await BackgroundDownloadService.clearPending();
+      }
+    } catch (_) {}
   }
 
   Future<String> _loadCoreInfo() async {
@@ -254,7 +297,7 @@ class _AboutPageState extends State<AboutPage> {
                   if (Platform.isAndroid)
                     Padding(
                       padding: const EdgeInsets.only(top: 8),
-                      child: Text('安装时需允许"安装未知应用"',
+                      child: Text('后台下载中，通知栏可查看进度；\n安装时需允许"安装未知应用"',
                           style: Theme.of(ctx)
                               .textTheme
                               .labelSmall
@@ -287,6 +330,12 @@ class _AboutPageState extends State<AboutPage> {
     String canonical,
     ValueNotifier<(int, int?)> progress,
   ) async {
+    if (Platform.isAndroid) {
+      // System DownloadManager: survives process death, shows its own
+      // notification, resumes on its own.
+      await _downloadAndroidUpdate(info, canonical, progress);
+      return;
+    }
     ScaffoldMessengerState? messenger;
     try {
       messenger = ScaffoldMessenger.of(context);
@@ -355,6 +404,88 @@ class _AboutPageState extends State<AboutPage> {
       }
     } catch (e) {
       AppLog.e('update', e);
+      messenger?.showSnackBar(SnackBar(content: Text('更新失败：$e')));
+    } finally {
+      if (mounted) setState(() => _downloading = false);
+    }
+  }
+
+  /// Android path: hand the download to the system DownloadManager and
+  /// poll its status for UI progress. The download continues in the
+  /// background (notification shown by the system) even if the app is
+  /// swiped away; a restarted app picks it up via [_resumePendingUpdate].
+  Future<void> _downloadAndroidUpdate(
+    UpdateInfo info,
+    String canonical,
+    ValueNotifier<(int, int?)> progress,
+  ) async {
+    ScaffoldMessengerState? messenger;
+    try {
+      messenger = ScaffoldMessenger.of(context);
+      final svc = UpdateService();
+      final candidates = _downloadCandidates(canonical);
+      // Probe mirrors in parallel and enqueue on the first reachable
+      // one — same ordering policy as the Dart downloader.
+      final probeResults =
+          await Future.wait(candidates.map((u) => svc.probe(u)));
+      var url = candidates.first;
+      for (var i = 0; i < candidates.length; i++) {
+        if (probeResults[i]) {
+          url = candidates[i];
+          break;
+        }
+      }
+      final safeVersion =
+          info.latestVersion.replaceAll(RegExp(r'[^\w.-]'), '-');
+      final fileName = 'hashvpn-update-$safeVersion.apk';
+      AppLog.i('update', 'bg download enqueue: $url -> $fileName');
+      final id = await BackgroundDownloadService.enqueue(url, fileName);
+
+      // Poll until terminal state. DownloadManager reports progress
+      // even while our process is backgrounded; when the app is
+      // killed this loop dies but the download itself continues.
+      var lastNotify = DateTime.fromMillisecondsSinceEpoch(0);
+      var unknownCount = 0;
+      while (true) {
+        if (!mounted) {
+          // Page gone — keep the pending record so the next launch
+          // resumes the flow. The download itself continues anyway.
+          return;
+        }
+        final s = await BackgroundDownloadService.status(id);
+        if (s.status == BackgroundDownloadService.statusSuccessful) {
+          final path = s.path;
+          if (path == null || !File(path).existsSync()) {
+            throw StateError('download completed but file missing');
+          }
+          progress.value = (s.received, s.total > 0 ? s.total : null);
+          await BackgroundDownloadService.clearPending();
+          await InstallService.installApk(path);
+          messenger.showSnackBar(const SnackBar(
+              content: Text('正在调起安装器，请在系统弹窗中确认')));
+          return;
+        }
+        if (s.status == BackgroundDownloadService.statusFailed ||
+            s.status == -1) {
+          unknownCount++;
+          if (s.status == -1 && unknownCount < 10) continue;
+          await BackgroundDownloadService.clearPending();
+          throw StateError('download failed (status ${s.status})');
+        }
+        unknownCount = 0;
+        progress.value = (s.received, s.total > 0 ? s.total : null);
+        final now = DateTime.now();
+        if (now.difference(lastNotify) >
+            const Duration(milliseconds: 500)) {
+          lastNotify = now;
+        }
+        await Future<void>.delayed(const Duration(milliseconds: 800));
+      }
+    } catch (e) {
+      AppLog.e('update', e);
+      try {
+        await BackgroundDownloadService.clearPending();
+      } catch (_) {}
       messenger?.showSnackBar(SnackBar(content: Text('更新失败：$e')));
     } finally {
       if (mounted) setState(() => _downloading = false);

@@ -3,6 +3,8 @@ import 'dart:io';
 
 import 'package:flutter/services.dart';
 
+import 'background_download_service.dart';
+
 /// Installs a downloaded update package.
 /// Android: hands the APK to the system package installer via
 /// FileProvider (requires REQUEST_INSTALL_PACKAGES + user consent).
@@ -39,10 +41,27 @@ class InstallService {
     exit(0);
   }
 
-  /// Deletes `*.old` files left behind by [installWindowsZip]. Safe to
-  /// call on every startup — the previous process is gone so nothing
-  /// is locked. No-op on other platforms.
+  /// Deletes update leftovers: `*.old` files from [installWindowsZip],
+  /// staged `hashvpn-update*` temp dirs from in-app downloads, and
+  /// (Android) staged APKs in the DownloadManager dir older than 24h.
+  /// Safe to call on every startup. No-op where unsupported.
   static Future<void> cleanupUpdateLeftovers() async {
+    // Stale staged downloads in the system temp dir (legacy in-app
+    // downloader path).
+    try {
+      final tmp = Directory.systemTemp;
+      await for (final e in tmp.list()) {
+        if (e is Directory &&
+            e.path.split(Platform.pathSeparator).last
+                .startsWith('hashvpn-update')) {
+          try {
+            await e.delete(recursive: true);
+          } catch (_) {}
+        }
+      }
+    } catch (_) {}
+    // Native-side sweep of DownloadManager-staged APKs (Android).
+    await BackgroundDownloadService.cleanup();
     if (!Platform.isWindows) return;
     try {
       final dir = File(Platform.resolvedExecutable).parent;

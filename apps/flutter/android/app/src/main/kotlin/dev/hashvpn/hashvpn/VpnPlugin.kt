@@ -171,6 +171,10 @@ class VpnPlugin :
                         val local = java.io.File(ctx.cacheDir, f.name)
                         if (f.absolutePath != local.absolutePath) {
                             f.copyTo(local, overwrite = true)
+                            // The staged copy (DownloadManager dest or
+                            // Dart temp file) is dead weight once
+                            // copied — remove it immediately.
+                            try { f.delete() } catch (_: Exception) {}
                             f = local
                         }
                         val uri = androidx.core.content.FileProvider.getUriForFile(
