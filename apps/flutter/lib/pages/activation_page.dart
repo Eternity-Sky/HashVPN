@@ -87,8 +87,18 @@ class _ActivationPageState extends State<ActivationPage> {
             child: Column(
               mainAxisAlignment: MainAxisAlignment.center,
               children: [
-                Icon(Icons.lock_outline_rounded,
-                    size: 64, color: theme.colorScheme.primary),
+                ClipRRect(
+                  borderRadius: BorderRadius.circular(20),
+                  child: Image.asset(
+                    'assets/logo.png',
+                    width: 72,
+                    height: 72,
+                    errorBuilder: (_, __, ___) => Icon(
+                        Icons.lock_outline_rounded,
+                        size: 64,
+                        color: theme.colorScheme.primary),
+                  ),
+                ),
                 const SizedBox(height: 16),
                 Text('HashVPN',
                     style: theme.textTheme.headlineMedium
