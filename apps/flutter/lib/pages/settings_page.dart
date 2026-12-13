@@ -3,9 +3,7 @@ import 'dart:io';
 
 import 'package:device_info_plus/device_info_plus.dart';
 import 'package:flutter/material.dart';
-import 'package:flutter/services.dart';
 import 'package:provider/provider.dart';
-import 'package:share_plus/share_plus.dart';
 
 import '../core/hashvpn_core.dart';
 import '../providers/license_controller.dart';
@@ -14,6 +12,7 @@ import '../providers/theme_controller.dart';
 import '../providers/vpn_controller.dart';
 import '../services/app_log.dart';
 import '../services/install_service.dart';
+import '../services/log_export.dart';
 import '../services/update_service.dart';
 
 /// Settings: only options that are actually useful right now.
@@ -137,33 +136,11 @@ class _SettingsPageState extends State<SettingsPage> {
   }
 
   /// Bundles the in-app log buffer + the native sing-box engine log
-  /// (Android) into one file and opens the system share sheet.
+  /// into one file and opens the system share sheet.
   Future<void> _exportLogs() async {
     final messenger = ScaffoldMessenger.of(context);
     try {
-      final sb = StringBuffer()
-        ..writeln('# HashVPN diagnostic log')
-        ..writeln('# version: ${AppLog.length} dart lines buffered')
-        ..writeln();
-      if (Platform.isAndroid || Platform.isIOS) {
-        try {
-          final native = await const MethodChannel('hashvpn/vpn')
-              .invokeMethod<String>('readLogs');
-          if (native != null && native.isNotEmpty) {
-            sb.writeln('===== sing-box engine log =====');
-            sb.writeln(native);
-            sb.writeln('===== dart log =====');
-          }
-        } catch (_) {}
-      }
-      sb.writeln(AppLog.dump());
-      final dir = await Directory.systemTemp.createTemp('hashvpn-logs');
-      final f = File('${dir.path}${Platform.pathSeparator}hashvpn-log.txt');
-      await f.writeAsString(sb.toString());
-      await SharePlus.instance.share(ShareParams(
-          files: [XFile(f.path)],
-          subject: 'HashVPN 日志',
-          text: 'HashVPN 诊断日志'));
+      await exportDiagnosticsLog();
     } catch (e) {
       AppLog.e('export', e);
       messenger.showSnackBar(SnackBar(content: Text('导出失败：$e')));

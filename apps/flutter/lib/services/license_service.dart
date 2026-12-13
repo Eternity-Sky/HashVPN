@@ -26,7 +26,9 @@ class LicenseService {
       final res = await req.close().timeout(_timeout);
       final text = await utf8.decodeStream(res).timeout(_timeout);
       if (res.statusCode != 200) {
-        throw const LicenseException('network');
+        // Keep the status code — it distinguishes a blocked domain
+        // (timeout -> 'network') from a worker-side failure (5xx).
+        throw LicenseException('http_${res.statusCode}');
       }
       final json = jsonDecode(text) as Map<String, dynamic>;
       return LicenseResult.fromJson(json);

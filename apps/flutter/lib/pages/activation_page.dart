@@ -3,6 +3,7 @@ import 'package:provider/provider.dart';
 
 import '../providers/license_controller.dart';
 import '../services/license_service.dart';
+import '../services/log_export.dart';
 
 /// Activation gate: enter a redemption code to unlock the app.
 /// Shown whenever [LicenseController.phase] is not active.
@@ -16,15 +17,36 @@ class ActivationPage extends StatefulWidget {
 class _ActivationPageState extends State<ActivationPage> {
   final _controller = TextEditingController();
   bool _busy = false;
+  bool _exporting = false;
   String? _error;
 
-  String _errorText(String code) => switch (code) {
-        'invalid_code' => '兑换码无效',
-        'disabled' || 'revoked' => '该兑换码已被禁用',
-        'max_uses' => '该兑换码使用次数已达上限',
-        'network' => '网络错误，请检查连接后重试',
-        _ => '激活失败，请稍后重试',
-      };
+  String _errorText(String code) {
+    if (code.startsWith('http_')) {
+      return '服务器错误（HTTP ${code.substring(5)}），请稍后重试';
+    }
+    return switch (code) {
+      'invalid_code' => '兑换码无效',
+      'disabled' || 'revoked' => '该兑换码已被禁用',
+      'max_uses' => '该兑换码使用次数已达上限',
+      'network' => '网络错误，请检查连接后重试',
+      _ => '激活失败（$code），可点击下方导出日志反馈',
+    };
+  }
+
+  Future<void> _exportLogs() async {
+    if (_exporting) return;
+    setState(() => _exporting = true);
+    try {
+      await exportDiagnosticsLog();
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context)
+            .showSnackBar(SnackBar(content: Text('导出失败：$e')));
+      }
+    } finally {
+      if (mounted) setState(() => _exporting = false);
+    }
+  }
 
   Future<void> _activate() async {
     final code = _controller.text.trim();
@@ -129,6 +151,23 @@ class _ActivationPageState extends State<ActivationPage> {
                     ),
                 ],
                 const SizedBox(height: 32),
+                // Standalone diagnostics export — visible even before
+                // a license exists, for reporting activation failures.
+                TextButton.icon(
+                  onPressed: _exporting ? null : _exportLogs,
+                  icon: _exporting
+                      ? const SizedBox(
+                          width: 14,
+                          height: 14,
+                          child: CircularProgressIndicator(strokeWidth: 2))
+                      : const Icon(Icons.bug_report_outlined, size: 15),
+                  label: const Text('导出日志',
+                      style: TextStyle(fontSize: 12)),
+                  style: TextButton.styleFrom(
+                      visualDensity: VisualDensity.compact,
+                      foregroundColor:
+                          theme.colorScheme.onSurfaceVariant),
+                ),
                 Text(
                   '开发者：Bilibili/小红书 Ha哈希sh\nUID：3706935941532115',
                   textAlign: TextAlign.center,
