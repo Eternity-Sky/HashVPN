@@ -44,6 +44,14 @@ class NodeRepository {
     return NodeCatalog.fromJson(jsonDecode(raw) as Map<String, dynamic>);
   }
 
+  /// True when a subscription-refreshed catalog is persisted — i.e.
+  /// the app is NOT on first launch with only the bundled catalog.
+  static Future<bool> hasOverride() async {
+    final prefs = await SharedPreferences.getInstance();
+    final v = prefs.getString(_overrideKey);
+    return v != null && v.isNotEmpty;
+  }
+
   /// Persist a refreshed catalog (raw JSON from hashvpn-core). Only
   /// call after the catalog has been fully validated.
   static Future<void> saveOverride(String catalogJson) async {

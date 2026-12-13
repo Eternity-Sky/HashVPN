@@ -460,6 +460,15 @@ jobs:
           }
           .group a.btn small { color: #7dd3fc; font-weight: 400; }
           .card .foot { margin-top: 1.8rem; text-align: left; }
+          /* changelog page */
+          h3 {
+            margin: 1.6rem 0 .5rem; font-size: 1.05rem;
+            color: #cbd5e1;
+          }
+          ul { padding-left: 1.2rem; }
+          ul li {
+            color: #94a3b8; font-size: .9rem; line-height: 1.9;
+          }
           CSSEOF
 
           # Landing page — the official site front door.
@@ -479,6 +488,7 @@ jobs:
                 <a class="logo" href="index.html">Hash<span>VPN</span></a>
                 <div class="links">
                   <a href="download.html">下载</a>
+                  <a href="changelog.html">更新日志</a>
                   <a href="https://github.com/Eternity-Sky/HashVPN">源码</a>
                 </div>
               </nav>
@@ -538,6 +548,7 @@ jobs:
                 <a class="logo" href="index.html">Hash<span>VPN</span></a>
                 <div class="links">
                   <a href="index.html">首页</a>
+                  <a href="changelog.html">更新日志</a>
                   <a href="https://github.com/Eternity-Sky/HashVPN">源码</a>
                 </div>
               </nav>
@@ -588,6 +599,66 @@ jobs:
           </body>
           </html>
           EOF
+
+          # Changelog page — the pending release first, then the last
+          # 10 published tags each with their own commit notes.
+          {
+            cat <<'HTMLEOF'
+          <!doctype html>
+          <html lang="zh-CN">
+          <head>
+            <meta charset="utf-8">
+            <meta name="viewport" content="width=device-width, initial-scale=1">
+            <title>HashVPN 更新日志</title>
+            <link rel="stylesheet" href="style.css">
+          </head>
+          <body>
+            <div class="wrap">
+              <nav>
+                <a class="logo" href="index.html">Hash<span>VPN</span></a>
+                <div class="links">
+                  <a href="download.html">下载</a>
+                  <a href="changelog.html">更新日志</a>
+                  <a href="https://github.com/Eternity-Sky/HashVPN">源码</a>
+                </div>
+              </nav>
+              <section>
+                <h2 class="sec">更新日志</h2>
+          HTMLEOF
+            echo "              <h3>v$VER（最新）</h3>"
+            echo "              <ul>"
+            sed -e 's/&/\&amp;/g' -e 's/</\&lt;/g' -e 's/>/\&gt;/g' \
+                -e 's/^- /<li>/' -e 's/$/<\/li>/' "$NOTES_FILE" \
+              | sed 's/^/                /'
+            echo "              </ul>"
+            mapfile -t TAGS < <(git tag -l 'v0.1.*' --sort=-v:refname | head -10)
+            for i in "${!TAGS[@]}"; do
+              T="${TAGS[$i]}"
+              echo "              <h3>$T</h3>"
+              echo "              <ul>"
+              {
+                if [ "$i" -lt "$((${#TAGS[@]} - 1))" ]; then
+                  git log --pretty=format:'- %s' "${TAGS[$((i + 1))]}..$T"
+                else
+                  git log --pretty=format:'- %s' "$T"
+                fi
+              } | head -40 \
+                | sed -e 's/&/\&amp;/g' -e 's/</\&lt;/g' -e 's/>/\&gt;/g' \
+                    -e 's/^- /<li>/' -e 's/$/<\/li>/' \
+                | sed 's/^/                /'
+              echo "              </ul>"
+            done
+            cat <<'HTMLEOF'
+                <p class="foot">
+                  <a href="index.html">← 返回首页</a> ·
+                  <a href="https://github.com/Eternity-Sky/HashVPN/releases">GitHub Releases</a>
+                </p>
+              </section>
+            </div>
+          </body>
+          </html>
+          HTMLEOF
+          } > site/changelog.html
           cat site/version.json
       # NOTE: nothing is published to the license Worker anymore — the
       # domain is unreachable on some networks and KV writes cost quota

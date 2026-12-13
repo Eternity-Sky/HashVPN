@@ -35,6 +35,7 @@ class NodeCatalogController extends ChangeNotifier {
     _error = null;
     notifyListeners();
     try {
+      final hadOverride = await NodeRepository.hasOverride();
       _catalog = await NodeRepository.load();
       _checkResults = await NodeCheckService.loadResults();
       // Fully-automatic mode: refresh measurements in the background
@@ -44,6 +45,12 @@ class NodeCatalogController extends ChangeNotifier {
               const Duration(hours: 24).inMilliseconds);
       if (_checkResults.isEmpty || stale) {
         unawaited(runNodeCheck());
+      }
+      // First launch (no persisted subscription catalog): pull fresh
+      // nodes in the background — the bundled catalog stays visible
+      // until the refresh lands.
+      if (!hadOverride) {
+        unawaited(refreshNodes());
       }
     } catch (e) {
       _error = e.toString();

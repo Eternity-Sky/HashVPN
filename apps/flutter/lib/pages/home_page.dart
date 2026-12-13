@@ -7,6 +7,7 @@ import '../providers/node_catalog_controller.dart';
 import '../providers/vpn_controller.dart';
 import '../utils/format.dart';
 import '../widgets/connect_button.dart';
+import '../widgets/node_picker_sheet.dart';
 import '../widgets/stats_grid.dart';
 import 'settings_page.dart';
 
@@ -21,10 +22,15 @@ class HomePage extends StatefulWidget {
 class _HomePageState extends State<HomePage> {
   NodeCatalogController? _nodesCtl;
 
-  /// Fully-automatic node selection: pick the node with the best
-  /// measured proxy latency; fall back to the catalog default.
-  /// Users cannot pick nodes — the app decides.
+  /// Once the user picks a node manually, auto-selection stops
+  /// overriding their choice for the rest of the session.
+  bool _userPicked = false;
+
+  /// Automatic node selection: pick the node with the best measured
+  /// proxy latency; fall back to the catalog default. Skipped after a
+  /// manual pick and while a session is up.
   void _autoSelect() {
+    if (_userPicked) return;
     final c = context.read<VpnController>();
     final ctl = context.read<NodeCatalogController>();
     final catalog = ctl.catalog;
@@ -52,6 +58,16 @@ class _HomePageState extends State<HomePage> {
     }
   }
 
+  /// "新加坡 · 32 ms" — country label plus best-known latency
+  /// (batch proxy-delay first, live probe as fallback).
+  String _nodeLabel(NodeConfig? node, VpnController c,
+      NodeCatalogController nodes) {
+    if (node == null) return '无节点';
+    final ms = nodes.checkResults[node.id]?.proxyDelayMs ?? c.latencyMs;
+    final where = node.country ?? node.displayName;
+    return ms != null ? '$where · $ms ms' : where;
+  }
+
   @override
   void initState() {
     super.initState();
@@ -69,6 +85,26 @@ class _HomePageState extends State<HomePage> {
     _autoSelect();
   }
 
+  /// Manual node picker — country + latency per row. Selecting while
+  /// connected hot-swaps the tunnel (VpnController handles reconnect).
+  void _pickNode() {
+    final c = context.read<VpnController>();
+    final ctl = context.read<NodeCatalogController>();
+    final catalog = ctl.catalog;
+    if (catalog == null || catalog.nodes.isEmpty) return;
+    showNodePicker(
+      context,
+      nodes: catalog.nodes,
+      selectedId: c.selectedNode?.id,
+      latencyMs: c.latencyMs,
+      checkResults: ctl.checkResults,
+      onSelect: (n) {
+        _userPicked = true;
+        c.selectNode(n);
+      },
+    );
+  }
+
   @override
   void dispose() {
     _nodesCtl?.removeListener(_onCatalogChanged);
@@ -78,6 +114,7 @@ class _HomePageState extends State<HomePage> {
   @override
   Widget build(BuildContext context) {
     final c = context.watch<VpnController>();
+    final nodes = context.watch<NodeCatalogController>();
     final theme = Theme.of(context);
     final node = c.selectedNode;
     final connected = c.state == VpnState.connected;
@@ -134,14 +171,19 @@ class _HomePageState extends State<HomePage> {
                     ),
                   ),
                 const SizedBox(height: 10),
-                Padding(
-                  padding: const EdgeInsets.symmetric(
-                      horizontal: 12, vertical: 6),
-                  child: Text(
-                    node?.name ?? '无节点',
-                    overflow: TextOverflow.ellipsis,
-                    style: theme.textTheme.bodyMedium?.copyWith(
-                      color: theme.colorScheme.onSurfaceVariant,
+                // Country + measured latency; tap to pick manually.
+                InkWell(
+                  onTap: _pickNode,
+                  borderRadius: BorderRadius.circular(8),
+                  child: Padding(
+                    padding: const EdgeInsets.symmetric(
+                        horizontal: 12, vertical: 6),
+                    child: Text(
+                      _nodeLabel(node, c, nodes),
+                      overflow: TextOverflow.ellipsis,
+                      style: theme.textTheme.bodyMedium?.copyWith(
+                        color: theme.colorScheme.onSurfaceVariant,
+                      ),
                     ),
                   ),
                 ),

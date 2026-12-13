@@ -42,9 +42,14 @@ Future<void> showNodePicker(
                 } else {
                   latencyLabel = '--';
                 }
+                // Country-first display: title is the region label
+                // (falling back to the node name), subtitle keeps the
+                // detail line, trailing shows measured latency.
+                final country = n.country;
                 return ListTile(
-                  title: Text(n.name),
-                  subtitle: Text('${n.server}:${n.serverPort}'),
+                  title: Text(country ?? n.displayName),
+                  subtitle: Text(
+                      country != null ? n.displayName : '${n.server}:${n.serverPort}'),
                   trailing: Row(
                     mainAxisSize: MainAxisSize.min,
                     children: [
