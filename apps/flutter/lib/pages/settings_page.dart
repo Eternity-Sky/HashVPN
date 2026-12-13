@@ -1,6 +1,4 @@
-﻿import 'dart:io';
-
-import 'package:flutter/material.dart';
+﻿import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 
 import '../providers/license_controller.dart';
@@ -86,25 +84,23 @@ class _SettingsPageState extends State<SettingsPage> {
             enabled: !nodes.refreshing,
             onTap: _refreshNodes,
           ),
-          if (Platform.isWindows) ...[
-            ListTile(
-              leading: nodes.checking
-                  ? const SizedBox(
-                      width: 20,
-                      height: 20,
-                      child: CircularProgressIndicator(strokeWidth: 2),
-                    )
-                  : const Icon(Icons.network_check_rounded, size: 20),
-              title: const Text('测试全部节点'),
-              subtitle: Text(nodes.checking
-                  ? '正在测试 ${nodes.checkDone}/${nodes.checkTotal}…'
-                  : nodes.checkError != null
-                      ? '上次失败：${nodes.checkError}'
-                      : '测量每个节点的真实代理延迟'),
-              enabled: !nodes.checking && !nodes.refreshing,
-              onTap: nodes.checking ? null : () => nodes.runNodeCheck(),
-            ),
-          ],
+          ListTile(
+            leading: nodes.checking
+                ? const SizedBox(
+                    width: 20,
+                    height: 20,
+                    child: CircularProgressIndicator(strokeWidth: 2),
+                  )
+                : const Icon(Icons.network_check_rounded, size: 20),
+            title: const Text('测试全部节点'),
+            subtitle: Text(nodes.checking
+                ? '正在测试 ${nodes.checkDone}/${nodes.checkTotal}…'
+                : nodes.checkError != null
+                    ? '上次失败：${nodes.checkError}'
+                    : '测量每个节点的真实代理延迟'),
+            enabled: !nodes.checking && !nodes.refreshing,
+            onTap: nodes.checking ? null : () => nodes.runNodeCheck(),
+          ),
           const Divider(),
           const _SectionHeader('授权'),
           _LicenseTile(),
