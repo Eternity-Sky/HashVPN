@@ -149,7 +149,7 @@ jobs:
         run: |
           mkdir -p apps/flutter/android/app/libs
           curl -fSL --retry 3 -o apps/flutter/android/app/libs/libbox.aar \
-            "https://777.z321.cc.cd/https://github.com/singbox-android/libbox/releases/download/1.14.7/libbox.aar"
+            "https://gh-proxy.org/https://github.com/singbox-android/libbox/releases/download/1.14.7/libbox.aar"
       - name: Setup Gradle cache
         uses: gradle/actions/setup-gradle@v4
       - uses: subosito/flutter-action@v2
@@ -315,13 +315,14 @@ jobs:
           cp artifacts/hashvpn-ios/HashVPN-unsigned.ipa "$SITE/hashvpn-ios.ipa"
 
           # version.json consumed by the app's update checker (no backend).
-          # Downloads go through GitHub Releases so 777.z321.cc.cd can accelerate them.
+          # Downloads go through GitHub Releases so gh-proxy.org can accelerate them.
           # Version is stamped per-run (0.1.<run_number>) so every build is
           # newer than the last — the in-app update check relies on this.
           VER="0.1.${{ github.run_number }}"
           CODE="${{ github.run_number }}"
           TAG="v$VER"
           REL="https://github.com/Eternity-Sky/HashVPN/releases/download/$TAG"
+          MIRROR="https://gh-proxy.org/$REL"
           # Release notes = commit subjects since the previous v0.1.*
           # tag. Feeds version.json (in-app dialog), the GitHub release
           # body and the QQ notification — one source, three surfaces.
@@ -395,7 +396,7 @@ jobs:
           .ver {
             display: inline-block; margin-top: 1rem; padding: .2rem .7rem;
             background: rgba(56,189,248,.15); color: #7dd3fc;
-            border: 1px solid rgba(56,189,248,.3); border-radius: 999px;
+            border: 1px solid rgba(56,189,248,.3); border-radius: 4px;
             font-size: .85rem; font-weight: 600;
           }
           .cta {
@@ -405,11 +406,11 @@ jobs:
           a.btn {
             display: inline-block; padding: .8rem 1.6rem;
             background: rgba(56,189,248,.15); color: #e0f2fe;
-            border: 1px solid rgba(56,189,248,.3); border-radius: 12px;
+            border: 1px solid rgba(56,189,248,.3); border-radius: 6px;
             text-decoration: none; font-weight: 700; font-size: .95rem;
-            transition: background .15s, transform .15s;
+            transition: background .15s;
           }
-          a.btn:hover { background: rgba(56,189,248,.28); transform: translateY(-1px); }
+          a.btn:hover { background: rgba(56,189,248,.28); }
           a.btn.primary { background: #0284c7; border-color: #0284c7; color: #fff; }
           a.btn.primary:hover { background: #0369a1; }
           a.btn small { color: #7dd3fc; font-weight: 400; }
@@ -422,7 +423,7 @@ jobs:
           .feat {
             background: rgba(255,255,255,.04);
             border: 1px solid rgba(255,255,255,.08);
-            border-radius: 14px; padding: 1.2rem 1.3rem;
+            border-radius: 8px; padding: 1.2rem 1.3rem;
           }
           .feat b { display: block; margin-bottom: .35rem; color: #e0f2fe; }
           .feat p { font-size: .88rem; color: #94a3b8; line-height: 1.6; }
@@ -430,7 +431,7 @@ jobs:
             margin-top: 3rem; padding: 1.2rem 1.4rem;
             background: rgba(251,191,36,.08);
             border: 1px solid rgba(251,191,36,.3);
-            border-radius: 14px; color: #fde68a;
+            border-radius: 8px; color: #fde68a;
             font-size: .92rem; line-height: 1.8;
           }
           .notice b { color: #fbbf24; }
@@ -444,8 +445,7 @@ jobs:
             max-width: 560px; margin: 2rem auto 0;
             background: rgba(255,255,255,.04);
             border: 1px solid rgba(255,255,255,.08);
-            border-radius: 20px; padding: 2.5rem 2rem;
-            backdrop-filter: blur(8px);
+            border-radius: 10px; padding: 2.5rem 2rem;
           }
           .card .logo { font-size: 2rem; }
           .desc { margin-top: 1rem; color: #94a3b8; font-size: .95rem; line-height: 1.6; }
@@ -457,6 +457,7 @@ jobs:
           .group a.btn {
             display: flex; align-items: center; justify-content: space-between;
             padding: .85rem 1.1rem; margin-bottom: .6rem;
+            border-radius: 6px;
           }
           .group a.btn small { color: #7dd3fc; font-weight: 400; }
           .card .foot { margin-top: 1.8rem; text-align: left; }
@@ -589,6 +590,23 @@ jobs:
                   <p class="desc" style="margin-top:.4rem">未签名包，需通过 AltStore / SideStore / TrollStore 等方式签名后安装。</p>
                 </div>
 
+                <div class="group">
+                  <h2>镜像加速（代理）</h2>
+                  <a class="btn" href="$MIRROR/hashvpn-windows-x64.zip">
+                    Windows x64 (.zip)<small>$(du -h "$SITE/hashvpn-windows-x64.zip" | cut -f1)</small>
+                  </a>
+                  <a class="btn" href="$MIRROR/hashvpn-android-arm64-v8a.apk">
+                    Android ARM64<small>$(du -h "$SITE/hashvpn-android-arm64-v8a.apk" | cut -f1)</small>
+                  </a>
+                  <a class="btn" href="$MIRROR/hashvpn-android.apk">
+                    Android Universal<small>$(du -h "$SITE/hashvpn-android.apk" | cut -f1)</small>
+                  </a>
+                  <a class="btn" href="$MIRROR/hashvpn-ios.ipa">
+                    iOS IPA<small>$(du -h "$SITE/hashvpn-ios.ipa" | cut -f1)</small>
+                  </a>
+                  <p class="desc" style="margin-top:.4rem">直链走 GitHub Releases，镜像走 gh-proxy.org 代理加速；内容相同。</p>
+                </div>
+
                 <p class="foot">
                   <a href="index.html">← 返回首页</a> ·
                   <a href="version.json">version.json</a> ·
@@ -601,7 +619,20 @@ jobs:
           EOF
 
           # Changelog page — the pending release first, then the last
-          # 10 published tags each with their own commit notes.
+          # 10 published tags, each with the FULL commit log (subject
+          # + body, Devin trailers stripped, no truncation).
+          emit_commits() {
+            git log --pretty=format:'- %s%n%b' "$1" \
+              | sed -e '/^Generated with/d' -e '/^Co-Authored-By/d' \
+                  -e '/^$/d' \
+              | sed -e 's/&/\&amp;/g' -e 's/</\&lt;/g' -e 's/>/\&gt;/g' \
+              | awk '
+                  /^- / { if (item != "") print item "</li>"
+                          item = "<li>" substr($0, 3) "<br>"; next }
+                  { item = item "　" $0 "<br>" }
+                  END { if (item != "") print item "</li>" }
+                ' | sed 's/^/                /'
+          }
           {
             cat <<'HTMLEOF'
           <!doctype html>
@@ -627,25 +658,22 @@ jobs:
           HTMLEOF
             echo "              <h3>v$VER（最新）</h3>"
             echo "              <ul>"
-            sed -e 's/&/\&amp;/g' -e 's/</\&lt;/g' -e 's/>/\&gt;/g' \
-                -e 's/^- /<li>/' -e 's/$/<\/li>/' "$NOTES_FILE" \
-              | sed 's/^/                /'
+            if [ -n "$PREV" ]; then
+              emit_commits "$PREV..HEAD"
+            else
+              emit_commits "HEAD"
+            fi
             echo "              </ul>"
             mapfile -t TAGS < <(git tag -l 'v0.1.*' --sort=-v:refname | head -10)
             for i in "${!TAGS[@]}"; do
               T="${TAGS[$i]}"
               echo "              <h3>$T</h3>"
               echo "              <ul>"
-              {
-                if [ "$i" -lt "$((${#TAGS[@]} - 1))" ]; then
-                  git log --pretty=format:'- %s' "${TAGS[$((i + 1))]}..$T"
-                else
-                  git log --pretty=format:'- %s' "$T"
-                fi
-              } | head -40 \
-                | sed -e 's/&/\&amp;/g' -e 's/</\&lt;/g' -e 's/>/\&gt;/g' \
-                    -e 's/^- /<li>/' -e 's/$/<\/li>/' \
-                | sed 's/^/                /'
+              if [ "$i" -lt "$((${#TAGS[@]} - 1))" ]; then
+                emit_commits "${TAGS[$((i + 1))]}..$T"
+              else
+                emit_commits "$T"
+              fi
               echo "              </ul>"
             done
             cat <<'HTMLEOF'

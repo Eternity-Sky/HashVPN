@@ -60,7 +60,7 @@ class _SettingsPageState extends State<SettingsPage> {
   /// quota can't keep the files fresh, and a stale APK labeled as the
   /// new version is worse than a slow mirror.
   static const _mirrors = [
-    'https://777.z321.cc.cd/',
+    'https://gh-proxy.org/',
     'https://ghfast.top/',
     'https://ghproxy.net/',
     '',
