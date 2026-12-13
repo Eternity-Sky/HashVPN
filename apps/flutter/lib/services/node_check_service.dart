@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:io';
 
 import 'package:shared_preferences/shared_preferences.dart';
 
@@ -53,9 +54,16 @@ class NodeCheckService {
     if (_running) throw StateError('node check already running');
     _running = true;
     try {
-      await HashVpnCore.nodecheckStart(catalogJson);
       final cat = jsonDecode(catalogJson) as Map<String, dynamic>;
       final nodes = (cat['nodes'] as List).cast<Map<String, dynamic>>();
+      // Platforms without a standalone sing-box binary (Android/iOS —
+      // VPN runs in-process via libbox) fall back to a TCP connect
+      // probe: real RTT to each server, proxy delay stays null.
+      try {
+        await HashVpnCore.nodecheckStart(catalogJson);
+      } catch (_) {
+        return await _runTcpFallback(nodes, onProgress: onProgress);
+      }
       final results = <String, NodeCheckResult>{};
       var done = 0;
       for (final n in nodes) {
@@ -87,5 +95,42 @@ class NodeCheckService {
       } catch (_) {}
       _running = false;
     }
+  }
+
+  /// TCP-connect fallback for platforms without a sing-box binary.
+  /// Measures real connect RTT to each node's server:port; proxy
+  /// delay is left null so the UI labels it "tcp Xms".
+  static Future<Map<String, NodeCheckResult>> _runTcpFallback(
+    List<Map<String, dynamic>> nodes, {
+    void Function(int done, int total)? onProgress,
+  }) async {
+    final results = <String, NodeCheckResult>{};
+    var done = 0;
+    for (final n in nodes) {
+      final id = n['id'] as String? ?? '';
+      final host = n['server'] as String? ?? '';
+      final port = (n['server_port'] as num?)?.toInt() ?? 0;
+      int? rtt;
+      if (host.isNotEmpty && port > 0) {
+        final sw = Stopwatch()..start();
+        try {
+          final s = await Socket.connect(host, port,
+              timeout: const Duration(seconds: 5));
+          await s.close();
+          rtt = sw.elapsedMilliseconds;
+        } catch (_) {}
+      }
+      results[id] = NodeCheckResult(
+        tcpRttMs: rtt,
+        proxyDelayMs: null,
+        error: rtt == null ? 'unreachable' : null,
+        checkedAt: DateTime.now().millisecondsSinceEpoch,
+      );
+      done++;
+      onProgress?.call(done, nodes.length);
+      await Future.delayed(const Duration(milliseconds: 250));
+    }
+    await _saveResults(results);
+    return results;
   }
 }
