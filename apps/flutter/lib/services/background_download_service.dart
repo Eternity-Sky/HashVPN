@@ -56,6 +56,17 @@ class BackgroundDownloadService {
     }
   }
 
+  /// Absolute path of the installed base APK — the "old" file for
+  /// bsdiff patch updates.
+  static Future<String?> apkPath() async {
+    if (!Platform.isAndroid) return null;
+    try {
+      return await _channel.invokeMethod<String>('apkPath');
+    } catch (_) {
+      return null;
+    }
+  }
+
   static Future<void> clearPending() =>
       _channel.invokeMethod<void>('clearPending');
 

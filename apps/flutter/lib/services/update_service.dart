@@ -69,6 +69,7 @@ class UpdateService {
         androidArmeabiV7aSize:
             (json['android_armeabi_v7a_size'] as num?)?.toInt(),
         androidX86_64Size: (json['android_x86_64_size'] as num?)?.toInt(),
+        androidPatches: _parsePatches(json['android_patches']),
         notes: json['notes']?.toString(),
       );
     } finally {
@@ -158,6 +159,30 @@ class UpdateService {
     }
   }
 
+  /// Per-ABI bsdiff patch info published by CI when the previous
+  /// release's APK is available: key is the ABI ('arm64-v8a',
+  /// 'armeabi-v7a', 'x86_64', 'universal'). [AndroidPatch.base] is the
+  /// version the patch was generated against — only usable when it
+  /// equals the installed version.
+  static Map<String, AndroidPatch>? _parsePatches(Object? raw) {
+    if (raw is! Map) return null;
+    final out = <String, AndroidPatch>{};
+    raw.forEach((k, v) {
+      if (v is Map) {
+        final url = v['url']?.toString();
+        final base = v['base']?.toString();
+        if (url != null && base != null) {
+          out[k.toString()] = AndroidPatch(
+            url: url,
+            base: base,
+            size: (v['size'] as num?)?.toInt(),
+          );
+        }
+      }
+    });
+    return out.isEmpty ? null : out;
+  }
+
   /// Returns >0 if [a] is a newer semver than [b].
   static int _compareSemver(String a, String b) {
     List<int> parse(String v) => v
@@ -189,6 +214,7 @@ class UpdateInfo {
     this.androidArm64Size,
     this.androidArmeabiV7aSize,
     this.androidX86_64Size,
+    this.androidPatches,
     this.notes,
     this.error,
   });
@@ -206,6 +232,7 @@ class UpdateInfo {
         androidArm64Size = null,
         androidArmeabiV7aSize = null,
         androidX86_64Size = null,
+        androidPatches = null,
         notes = null;
 
   final String currentVersion;
@@ -228,8 +255,27 @@ class UpdateInfo {
   final int? androidArm64Size;
   final int? androidArmeabiV7aSize;
   final int? androidX86_64Size;
+
+  /// bsdiff patch candidates keyed by ABI / 'universal' — see
+  /// [_parsePatches].
+  final Map<String, AndroidPatch>? androidPatches;
   final String? notes;
   final String? error;
 
   bool get hasError => error != null;
+}
+
+/// A bsdiff patch for one Android APK variant.
+class AndroidPatch {
+  const AndroidPatch({required this.url, required this.base, this.size});
+
+  /// Canonical (release) URL of the .patch file — prepend a mirror
+  /// prefix for downloads, same as APK URLs.
+  final String url;
+
+  /// Version string of the APK the patch was diffed against.
+  final String base;
+
+  /// Expected patch size in bytes (progress total).
+  final int? size;
 }

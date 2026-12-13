@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:io';
+import 'dart:isolate';
 
 import 'package:device_info_plus/device_info_plus.dart';
 import 'package:flutter/material.dart';
@@ -9,9 +10,18 @@ import '../core/hashvpn_core.dart';
 import '../pages/developer_page.dart';
 import '../services/app_log.dart';
 import '../services/background_download_service.dart';
+import '../services/bspatch.dart';
 import '../services/install_service.dart';
 import '../services/log_export.dart';
 import '../services/update_service.dart';
+
+/// Android build choice: APK URL plus the matching bsdiff patch
+/// (when CI published one for the installed version's ABI).
+typedef _AndroidBuild = ({
+  String url,
+  AndroidPatch? patch,
+  int? apkSize,
+});
 
 /// About page: brand, version, and the maintenance actions
 /// (update check, log export, notes, developer info).
@@ -41,7 +51,12 @@ class _AboutPageState extends State<AboutPage> {
     if (!Platform.isAndroid) return;
     try {
       final p = await BackgroundDownloadService.pending();
-      if (p == null || !mounted) return;
+      if (p == null || !p.fileName.endsWith('.apk') || !mounted) {
+        if (p != null && !p.fileName.endsWith('.apk')) {
+          await BackgroundDownloadService.clearPending();
+        }
+        return;
+      }
       final s = await BackgroundDownloadService.status(p.id);
       if (!mounted) return;
       if (s.status == BackgroundDownloadService.statusSuccessful &&
@@ -217,18 +232,25 @@ class _AboutPageState extends State<AboutPage> {
   /// Picks the APK matching the device ABI — per-ABI builds are ~65MB
   /// vs ~200MB universal. Falls back to androidUrl when the server
   /// doesn't provide per-ABI links.
-  static Future<String?> _pickAndroidUrl(UpdateInfo info) async {
+  static Future<_AndroidBuild> _pickAndroidBuild(UpdateInfo info) async {
     try {
       final android = await DeviceInfoPlugin().androidInfo;
-      final perAbi = switch (android.supportedAbis.firstOrNull) {
-        'arm64-v8a' => info.androidArm64Url,
-        'armeabi-v7a' => info.androidArmeabiV7aUrl,
-        'x86_64' => info.androidX86_64Url,
-        _ => null,
+      final abi = android.supportedAbis.firstOrNull;
+      final (url, size) = switch (abi) {
+        'arm64-v8a' => (info.androidArm64Url, info.androidArm64Size),
+        'armeabi-v7a' => (info.androidArmeabiV7aUrl, info.androidArmeabiV7aSize),
+        'x86_64' => (info.androidX86_64Url, info.androidX86_64Size),
+        _ => (info.androidUrl, info.androidSize),
       };
-      return perAbi ?? info.androidUrl;
+      // Patch lookup: exact ABI key first, then 'universal' (the
+      // universal APK's patch applies to any install).
+      final patches = info.androidPatches;
+      final patch = abi != null
+          ? (patches?[abi] ?? patches?['universal'])
+          : patches?['universal'];
+      return (url: url ?? info.androidUrl ?? '', patch: patch, apkSize: size);
     } catch (_) {
-      return info.androidUrl;
+      return (url: info.androidUrl ?? '', patch: null, apkSize: info.androidSize);
     }
   }
 
@@ -236,11 +258,17 @@ class _AboutPageState extends State<AboutPage> {
   /// then hands it to the platform installer — no browser involved.
   Future<void> _downloadAndInstall(UpdateInfo info) async {
     final messenger = ScaffoldMessenger.of(context);
+    final androidBuild =
+        Platform.isAndroid ? await _pickAndroidBuild(info) : null;
     final canonical = Platform.isAndroid
-        ? (await _pickAndroidUrl(info) ?? info.windowsUrl)
+        ? ((androidBuild?.url.isNotEmpty == true
+                ? androidBuild!.url
+                : null) ??
+            info.androidUrl ??
+            info.windowsUrl)
         : (info.windowsUrl ?? info.androidUrl);
     if (!mounted) return;
-    if (canonical == null) {
+    if (canonical == null || canonical.isEmpty) {
       messenger.showSnackBar(
           const SnackBar(content: Text('服务器未提供下载地址')));
       return;
@@ -256,7 +284,8 @@ class _AboutPageState extends State<AboutPage> {
     final progress = ValueNotifier<(int received, int? total)>((0, null));
     BuildContext? dialogCtx;
     var dialogClosed = false;
-    final task = _runUpdateDownload(info, canonical, progress);
+    final task = _runUpdateDownload(info, canonical, progress,
+        androidBuild: androidBuild);
     unawaited(task.whenComplete(() {
       final c = dialogCtx;
       if (!dialogClosed && c != null && c.mounted) {
@@ -328,12 +357,13 @@ class _AboutPageState extends State<AboutPage> {
   Future<void> _runUpdateDownload(
     UpdateInfo info,
     String canonical,
-    ValueNotifier<(int, int?)> progress,
-  ) async {
+    ValueNotifier<(int, int?)> progress, {
+    _AndroidBuild? androidBuild,
+  }) async {
     if (Platform.isAndroid) {
       // System DownloadManager: survives process death, shows its own
       // notification, resumes on its own.
-      await _downloadAndroidUpdate(info, canonical, progress);
+      await _downloadAndroidUpdate(info, canonical, progress, androidBuild);
       return;
     }
     ScaffoldMessengerState? messenger;
@@ -418,10 +448,24 @@ class _AboutPageState extends State<AboutPage> {
     UpdateInfo info,
     String canonical,
     ValueNotifier<(int, int?)> progress,
+    _AndroidBuild? androidBuild,
   ) async {
     ScaffoldMessengerState? messenger;
     try {
       messenger = ScaffoldMessenger.of(context);
+
+      // Delta update: when CI published a bsdiff patch whose base
+      // version matches the installed APK, download the small patch
+      // and reconstruct the new APK locally — saves most of the
+      // ~65MB download. Any failure falls back to the full APK.
+      final patch = androidBuild?.patch;
+      if (patch != null && patch.base == info.currentVersion) {
+        final done = await _tryPatchUpdate(
+            info, canonical, patch, progress, messenger);
+        if (done) return;
+        AppLog.w('update', 'patch update failed — falling back to full APK');
+      }
+
       final svc = UpdateService();
       final candidates = _downloadCandidates(canonical);
       // Probe mirrors in parallel and enqueue on the first reachable
@@ -489,6 +533,120 @@ class _AboutPageState extends State<AboutPage> {
       messenger?.showSnackBar(SnackBar(content: Text('更新失败：$e')));
     } finally {
       if (mounted) setState(() => _downloading = false);
+    }
+  }
+
+  /// Delta-update path: download the bsdiff patch for the installed
+  /// version, reconstruct the new APK against the on-device base APK,
+  /// sanity-check it, then hand to the installer. Returns false on any
+  /// failure so the caller can fall back to the full download.
+  Future<bool> _tryPatchUpdate(
+    UpdateInfo info,
+    String canonical,
+    AndroidPatch patch,
+    ValueNotifier<(int, int?)> progress,
+    ScaffoldMessengerState? messenger,
+  ) async {
+    Directory? dir;
+    try {
+      final oldPath = await BackgroundDownloadService.apkPath();
+      if (oldPath == null) return false;
+      final oldFile = File(oldPath);
+      if (!await oldFile.exists() || await oldFile.length() < 1024) {
+        return false;
+      }
+
+      // Same mirror-probe policy as the full download.
+      final svc = UpdateService();
+      final candidates = _downloadCandidates(patch.url);
+      final probeResults =
+          await Future.wait(candidates.map((u) => svc.probe(u)));
+      var patchUrl = candidates.first;
+      for (var i = 0; i < candidates.length; i++) {
+        if (probeResults[i]) {
+          patchUrl = candidates[i];
+          break;
+        }
+      }
+
+      dir = await Directory.systemTemp.createTemp('hashvpn-patch');
+      final patchPath = '${dir.path}${Platform.pathSeparator}update.patch';
+      AppLog.i('update', 'patch download: $patchUrl');
+      var lastNotify = DateTime.fromMillisecondsSinceEpoch(0);
+      await svc.download(patchUrl, patchPath,
+          (received, total) {
+            final now = DateTime.now();
+            if (now.difference(lastNotify) >
+                const Duration(milliseconds: 100)) {
+              lastNotify = now;
+              progress.value = (received, total);
+            }
+          },
+          expectedTotal: patch.size);
+
+      final outPath =
+          '${dir.path}${Platform.pathSeparator}hashvpn-patched.apk';
+      // bspatch is CPU-bound over ~65MB — keep it off the UI isolate.
+      await Isolate.run(
+          () => Bspatch.apply(oldPath, patchPath, outPath));
+
+      final out = File(outPath);
+      if (!await out.exists()) return false;
+      // Sanity: size must match the published APK size (when known)
+      // and the result must be a valid zip, otherwise the base APK
+      // didn't match the patch — fall back to a full download.
+      final expected = _expectedSize(canonical, info);
+      if (expected != null && await out.length() != expected) {
+        AppLog.w('update',
+            'patch output size ${await out.length()} != $expected');
+        return false;
+      }
+      if (!await _looksLikeZip(out)) {
+        AppLog.w('update', 'patch output is not a valid zip/apk');
+        return false;
+      }
+
+      AppLog.i('update', 'patch applied: ${await out.length()} bytes');
+      await BackgroundDownloadService.clearPending();
+      await InstallService.installApk(outPath);
+      messenger?.showSnackBar(const SnackBar(
+          content: Text('正在调起安装器，请在系统弹窗中确认')));
+      return true;
+    } catch (e) {
+      AppLog.w('update', 'patch update error: $e');
+      return false;
+    } finally {
+      try {
+        await dir?.delete(recursive: true);
+      } catch (_) {}
+    }
+  }
+
+  /// Cheap APK validity probe: a real zip has an EOCD record
+  /// (signature 0x06054b50) within the last 64KiB.
+  static Future<bool> _looksLikeZip(File f) async {
+    try {
+      final len = await f.length();
+      if (len < 22) return false;
+      final raf = await f.open();
+      try {
+        final tailSize = len < 65557 ? len : 65557;
+        await raf.setPosition(len - tailSize);
+        final tail = await raf.read(tailSize);
+        for (var i = tail.length - 22; i >= 0; i--) {
+          if (tail[i] == 0x50 &&
+              tail[i + 1] == 0x4b &&
+              tail[i + 2] == 0x05 &&
+              tail[i + 3] == 0x06) {
+            return true;
+          }
+        }
+        return false;
+      } finally {
+        await raf.close();
+      }
+    } catch (_) {
+      return false;
     }
   }
 

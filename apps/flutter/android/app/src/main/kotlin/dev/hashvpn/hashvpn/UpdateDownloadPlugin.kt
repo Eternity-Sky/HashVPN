@@ -80,6 +80,9 @@ class UpdateDownloadPlugin :
                 result.success(queryStatus(c, id))
             }
             "pending" -> result.success(loadPending()?.toString())
+            // Path of the installed base APK — the bsdiff patch's
+            // "old" file when applying delta updates.
+            "apkPath" -> result.success(c.applicationInfo.sourceDir)
             "clearPending" -> {
                 pendingFile(c).delete()
                 result.success(null)

@@ -338,6 +338,41 @@ jobs:
           NOTES_JSON=$(python3 -c \
             'import json,sys; print(json.dumps(open(sys.argv[1], encoding="utf-8").read().strip()))' \
             "$NOTES_FILE")
+
+          # Delta patches: bsdiff each new APK against the same file in
+          # the previous release. The app downloads the small .patch and
+          # reconstructs the APK locally when the installed version
+          # matches "base" — full APK remains the fallback.
+          PATCH_JSON=""
+          if [ -n "$PREV" ]; then
+            PREV_VER="${PREV#v}"
+            mkdir -p /tmp/prev-apks
+            GH_TOKEN="${{ secrets.GITHUB_TOKEN }}" gh release download "$PREV" \
+              --pattern 'hashvpn-android*.apk' --dir /tmp/prev-apks --clobber || true
+            if ! command -v bsdiff >/dev/null 2>&1; then
+              sudo apt-get update -qq && sudo apt-get install -y -qq bsdiff || true
+            fi
+            if command -v bsdiff >/dev/null 2>&1; then
+              declare -A PKEY=(
+                [hashvpn-android-arm64-v8a.apk]=arm64-v8a
+                [hashvpn-android-armeabi-v7a.apk]=armeabi-v7a
+                [hashvpn-android-x86_64.apk]=x86_64
+                [hashvpn-android.apk]=universal
+              )
+              for apk in "${!PKEY[@]}"; do
+                new="$SITE/downloads/$apk"
+                old="/tmp/prev-apks/$apk"
+                [ -f "$new" ] && [ -f "$old" ] || continue
+                patch="$SITE/downloads/${apk%.apk}.patch"
+                if bsdiff "$old" "$new" "$patch" 2>/dev/null; then
+                  psz=$(stat -c%s "$patch")
+                  PATCH_JSON="$PATCH_JSON,
+              \"${PKEY[$apk]}\": {\"url\": \"$REL/${apk%.apk}.patch\", \"base\": \"$PREV_VER\", \"size\": $psz}"
+                fi
+              done
+            fi
+          fi
+
           # File sizes let the app show a determinate progress bar even
           # when Cloudflare strips content-length from streamed /dl/*.
           SZ_WIN=$(stat -c%s "$SITE/hashvpn-windows-x64.zip")
@@ -363,7 +398,8 @@ jobs:
             "android_arm64_size": $SZ_A64,
             "android_armeabi_v7a_size": $SZ_AV7,
             "android_x86_64_size": $SZ_AX64,
-            "ios_size": $SZ_IOS
+            "ios_size": $SZ_IOS,
+            "android_patches": {${PATCH_JSON#,}}
           }
           EOF
 
@@ -705,6 +741,7 @@ jobs:
             site/downloads/hashvpn-android-armeabi-v7a.apk
             site/downloads/hashvpn-android-x86_64.apk
             site/downloads/hashvpn-ios.ipa
+            site/downloads/*.patch
             site/version.json
           overwrite_files_on_release: true
           make_latest: true
