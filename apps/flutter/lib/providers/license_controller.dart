@@ -41,12 +41,6 @@ class LicenseController extends ChangeNotifier {
   /// Revalidate every hour while the app runs.
   static const _checkInterval = Duration(hours: 1);
 
-  /// Offline master codes: redeeming one skips the server entirely and
-  /// issues a local permanent license (`local-` prefixed id, which
-  /// [refresh] treats as always-valid). Keep in sync with MASTER_CODES
-  /// in worker/src/index.js.
-  static const _masterCodes = {'CB_X2_JUN_123'};
-
   /// Offline grace: stay usable this long after the last successful
   /// server check before locking.
   static const _offlineGrace = Duration(hours: 72);
@@ -126,37 +120,13 @@ class LicenseController extends ChangeNotifier {
 
   /// Redeem [code]; throws [LicenseException] with a server error code.
   Future<void> activate(String code) async {
-    final normalized = code.trim().toUpperCase();
-    if (_masterCodes.contains(normalized)) {
-      await _activateOffline(normalized);
-      return;
-    }
-    final res = await _service.redeem(normalized, device: _deviceId ?? '');
+    final res = await _service.redeem(code.trim(), device: _deviceId ?? '');
     if (!res.ok || res.licenseId == null) {
       throw LicenseException(res.error ?? 'invalid');
     }
-    _code = normalized;
+    _code = code.trim().toUpperCase();
     _licenseId = res.licenseId;
     _expiresAt = res.expiresAt ?? -1;
-    _lastOkCheck = DateTime.now();
-    final prefs = await SharedPreferences.getInstance();
-    await prefs.setString(_kCode, _code!);
-    await prefs.setString(_kId, _licenseId!);
-    await prefs.setInt(_kExp, _expiresAt);
-    await prefs.setInt(_kLastOk, _lastOkCheck!.millisecondsSinceEpoch);
-    _phase = LicensePhase.active;
-    _lockReason = null;
-    _timer ??= Timer.periodic(_checkInterval, (_) => refresh());
-    notifyListeners();
-  }
-
-  /// Master-code path: permanent local license, no server round-trip.
-  Future<void> _activateOffline(String code) async {
-    final rng = Random.secure();
-    _code = code;
-    _licenseId =
-        'local-${List.generate(16, (_) => rng.nextInt(256)).map((b) => b.toRadixString(16).padLeft(2, '0')).join()}';
-    _expiresAt = -1;
     _lastOkCheck = DateTime.now();
     final prefs = await SharedPreferences.getInstance();
     await prefs.setString(_kCode, _code!);
@@ -175,13 +145,6 @@ class LicenseController extends ChangeNotifier {
     final id = _licenseId;
     if (id == null) {
       _phase = LicensePhase.needCode;
-      notifyListeners();
-      return;
-    }
-    // Offline master-code licenses are permanent and need no check.
-    if (id.startsWith('local-')) {
-      _phase = LicensePhase.active;
-      _lockReason = null;
       notifyListeners();
       return;
     }
