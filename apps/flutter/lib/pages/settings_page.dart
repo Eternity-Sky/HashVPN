@@ -170,7 +170,7 @@ class _LicenseTile extends StatelessWidget {
       trailing: lic.isActive
           ? null
           : TextButton(
-              onPressed: () => lic.refresh(),
+              onPressed: () => lic.refresh(force: true),
               child: const Text('重试'),
             ),
     );

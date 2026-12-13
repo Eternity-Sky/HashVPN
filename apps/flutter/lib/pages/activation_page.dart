@@ -147,7 +147,7 @@ class _ActivationPageState extends State<ActivationPage> {
                   SizedBox(
                     width: double.infinity,
                     child: FilledButton.tonal(
-                      onPressed: () => lic.refresh(),
+                      onPressed: () => lic.refresh(force: true),
                       child: const Text('重试'),
                     ),
                   ),

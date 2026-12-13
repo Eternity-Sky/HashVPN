@@ -53,6 +53,8 @@ class LicenseController extends ChangeNotifier {
   String? _deviceId;
   int _expiresAt = -1;
   DateTime? _lastOkCheck;
+  DateTime? _lastRefreshAt;
+  Future<void>? _refreshing;
   Timer? _timer;
 
   LicensePhase get phase => _phase;
@@ -156,7 +158,28 @@ class LicenseController extends ChangeNotifier {
 
   /// Ask the server whether the license is still valid. On network
   /// failure, fall back to the offline grace window.
-  Future<void> refresh() async {
+  ///
+  /// Debounced: concurrent callers share one in-flight request, and
+  /// non-forced calls within [_refreshMinInterval] of the last attempt
+  /// are skipped — app-resume events can fire several times per second.
+  Future<void> refresh({bool force = false}) {
+    final inflight = _refreshing;
+    if (inflight != null) return inflight;
+    final last = _lastRefreshAt;
+    if (!force &&
+        last != null &&
+        DateTime.now().difference(last) < _refreshMinInterval) {
+      return Future.value();
+    }
+    _lastRefreshAt = DateTime.now();
+    final f = _doRefresh();
+    _refreshing = f;
+    return f.whenComplete(() => _refreshing = null);
+  }
+
+  static const _refreshMinInterval = Duration(seconds: 30);
+
+  Future<void> _doRefresh() async {
     final id = _licenseId;
     if (id == null) {
       _phase = LicensePhase.needCode;
