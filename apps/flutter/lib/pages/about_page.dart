@@ -14,6 +14,7 @@ import '../services/bspatch.dart';
 import '../services/install_service.dart';
 import '../services/log_export.dart';
 import '../services/update_service.dart';
+import '../widgets/confetti.dart';
 
 /// Android build choice: APK URL plus the matching bsdiff patch
 /// (when CI published one for the installed version's ABI).
@@ -111,30 +112,6 @@ class _AboutPageState extends State<AboutPage> {
 
   bool _checkingUpdate = false;
   bool _downloading = false;
-
-  // Easter egg: tapping the version number repeatedly unlocks the
-  // developer entry with an animation.
-  static const _unlockTaps = 5;
-  static const _unlockWindow = Duration(seconds: 2);
-  int _versionTaps = 0;
-  DateTime _lastVersionTap = DateTime.fromMillisecondsSinceEpoch(0);
-  bool _devUnlocked = false;
-
-  void _onVersionTap() {
-    if (_devUnlocked) return;
-    final now = DateTime.now();
-    if (now.difference(_lastVersionTap) > _unlockWindow) {
-      _versionTaps = 0;
-    }
-    _lastVersionTap = now;
-    _versionTaps++;
-    if (_versionTaps >= _unlockTaps) {
-      _devUnlocked = true;
-      ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(content: Text('已解锁开发者入口')));
-    }
-    setState(() {});
-  }
 
   /// Download mirrors for github.com release assets — first reachable
   /// wins. Our Worker /dl/* is intentionally NOT used: its KV write
@@ -685,16 +662,12 @@ class _AboutPageState extends State<AboutPage> {
               future: _pkgInfo,
               builder: (_, snap) {
                 final pkg = snap.data;
-                return GestureDetector(
-                  behavior: HitTestBehavior.opaque,
-                  onTap: _onVersionTap, // easter egg: unlock developer entry
-                  child: Text(
-                    pkg == null
-                        ? '版本加载中…'
-                        : '版本 ${pkg.version} (${pkg.buildNumber})',
-                    style: theme.textTheme.bodySmall?.copyWith(
-                        color: theme.colorScheme.onSurfaceVariant),
-                  ),
+                return Text(
+                  pkg == null
+                      ? '版本加载中…'
+                      : '版本 ${pkg.version} (${pkg.buildNumber})',
+                  style: theme.textTheme.bodySmall?.copyWith(
+                      color: theme.colorScheme.onSurfaceVariant),
                 );
               },
             ),
@@ -714,30 +687,40 @@ class _AboutPageState extends State<AboutPage> {
             ),
           ),
           const Divider(height: 32),
-          ListTile(
-            leading: _checkingUpdate
-                ? const SizedBox(
-                    width: 20,
-                    height: 20,
-                    child: CircularProgressIndicator(strokeWidth: 2),
-                  )
-                : const Icon(Icons.system_update_alt_rounded, size: 20),
-            title: const Text('检查更新'),
-            subtitle: const Text('通过官方服务器'),
-            enabled: !_checkingUpdate,
-            onTap: _checkForUpdates,
-          ),
-          ListTile(
-            leading: const Icon(Icons.bug_report_outlined, size: 20),
-            title: const Text('导出日志'),
-            subtitle: const Text('VPN/更新/内核日志，排查问题用'),
-            onTap: _exportLogs,
-          ),
-          ListTile(
-            leading: const Icon(Icons.info_outline_rounded, size: 20),
-            title: const Text('使用说明'),
-            subtitle: const Text('收费说明与必要提示'),
-            onTap: () => showDialog<void>(
+          Card(
+            margin: const EdgeInsets.symmetric(horizontal: 16, vertical: 4),
+            clipBehavior: Clip.antiAlias,
+            child: Column(
+              children: [
+                ListTile(
+                  leading: _checkingUpdate
+                      ? const SizedBox(
+                          width: 20,
+                          height: 20,
+                          child: CircularProgressIndicator(strokeWidth: 2),
+                        )
+                      : const Icon(Icons.system_update_alt_rounded,
+                          size: 20),
+                  title: const Text('检查更新'),
+                  subtitle: const Text('通过官方服务器'),
+                  enabled: !_checkingUpdate,
+                  onTap: _checkForUpdates,
+                ),
+                const Divider(height: 1, indent: 56),
+                ListTile(
+                  leading:
+                      const Icon(Icons.bug_report_outlined, size: 20),
+                  title: const Text('导出日志'),
+                  subtitle: const Text('VPN/更新/内核日志，排查问题用'),
+                  onTap: _exportLogs,
+                ),
+                const Divider(height: 1, indent: 56),
+                ListTile(
+                  leading:
+                      const Icon(Icons.info_outline_rounded, size: 20),
+                  title: const Text('使用说明'),
+                  subtitle: const Text('收费说明与必要提示'),
+                  onTap: () => showDialog<void>(
               context: context,
               builder: (ctx) => AlertDialog(
                 title: const Text('使用说明'),
@@ -761,39 +744,36 @@ class _AboutPageState extends State<AboutPage> {
                 ],
               ),
             ),
+                ),
+              ],
+            ),
           ),
-          // Easter egg: developer entry — unlocked by tapping the version
-          // number several times; animates in when unlocked.
-          AnimatedSize(
-            duration: const Duration(milliseconds: 350),
-            curve: Curves.easeOutCubic,
-            alignment: Alignment.topCenter,
-            child: _devUnlocked
-                ? Card(
-                    margin: const EdgeInsets.symmetric(
-                        horizontal: 16, vertical: 8),
-                    clipBehavior: Clip.antiAlias,
-                    child: ListTile(
-                      leading: CircleAvatar(
-                        backgroundColor: theme.colorScheme.primaryContainer,
-                        child: Icon(Icons.person_rounded,
-                            size: 20,
-                            color: theme.colorScheme.onPrimaryContainer),
-                      ),
-                      title: const Text('开发者'),
-                      subtitle: const Text('Ha哈希sh'),
-                      trailing: const Icon(Icons.chevron_right_rounded,
-                          size: 20),
-                      onTap: () {
-                        Navigator.of(context).push(
-                          MaterialPageRoute(
-                            builder: (_) => const DeveloperPage(),
-                          ),
-                        );
-                      },
+          // Developer entry — always visible; confetti + page push.
+          Card(
+            margin: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
+            clipBehavior: Clip.antiAlias,
+            child: ListTile(
+              leading: CircleAvatar(
+                backgroundColor: theme.colorScheme.primaryContainer,
+                child: Icon(Icons.person_rounded,
+                    size: 20,
+                    color: theme.colorScheme.onPrimaryContainer),
+              ),
+              title: const Text('开发者'),
+              subtitle: const Text('Ha哈希sh'),
+              trailing: const Icon(Icons.chevron_right_rounded, size: 20),
+              onTap: () {
+                showConfetti(context);
+                Future<void>.delayed(const Duration(milliseconds: 350), () {
+                  if (!context.mounted) return;
+                  Navigator.of(context).push(
+                    MaterialPageRoute(
+                      builder: (_) => const DeveloperPage(),
                     ),
-                  )
-                : const SizedBox.shrink(),
+                  );
+                });
+              },
+            ),
           ),
         ],
       ),
