@@ -284,6 +284,10 @@ jobs:
       url: ${{ steps.deployment.outputs.page_url }}
     steps:
       - uses: actions/checkout@v4
+        with:
+          # Full history + tags so release notes can diff against the
+          # previous v0.1.* tag.
+          fetch-depth: 0
       - uses: actions/configure-pages@v5
       - name: Download build artifacts
         uses: actions/download-artifact@v4
@@ -317,10 +321,22 @@ jobs:
           VER="0.1.${{ github.run_number }}"
           CODE="${{ github.run_number }}"
           TAG="v$VER"
-          # Canonical download URLs are served by our own Worker
-          # (Cloudflare KV) — no GitHub/gh-proxy in the hot path.
-          DL="https://123.s5a.cc.cd"
           REL="https://github.com/Eternity-Sky/HashVPN/releases/download/$TAG"
+          # Release notes = commit subjects since the previous v0.1.*
+          # tag. Feeds version.json (in-app dialog), the GitHub release
+          # body and the QQ notification — one source, three surfaces.
+          PREV=$(git tag -l 'v0.1.*' --sort=-v:refname | head -1)
+          NOTES_FILE=release-notes.md
+          if [ -n "$PREV" ]; then
+            git log --pretty=format:'- %s (%h)' "$PREV"..HEAD | head -40 \
+              > "$NOTES_FILE"
+          else
+            echo "- HashVPN 首次发布" > "$NOTES_FILE"
+          fi
+          [ -s "$NOTES_FILE" ] || echo "- 常规构建更新" > "$NOTES_FILE"
+          NOTES_JSON=$(python3 -c \
+            'import json,sys; print(json.dumps(open(sys.argv[1], encoding="utf-8").read().strip()))' \
+            "$NOTES_FILE")
           # File sizes let the app show a determinate progress bar even
           # when Cloudflare strips content-length from streamed /dl/*.
           SZ_WIN=$(stat -c%s "$SITE/hashvpn-windows-x64.zip")
@@ -334,7 +350,7 @@ jobs:
           {
             "version": "$VER",
             "version_code": ${CODE:-0},
-            "notes": "GitHub Actions build",
+            "notes": $NOTES_JSON,
             "windows_url": "$REL/hashvpn-windows-x64.zip",
             "android_url": "$REL/hashvpn-android.apk",
             "android_arm64_url": "$REL/hashvpn-android-arm64-v8a.apk",
@@ -350,126 +366,239 @@ jobs:
           }
           EOF
 
+          # Shared stylesheet for the site pages.
+          cat > site/style.css <<'CSSEOF'
+          * { box-sizing: border-box; margin: 0; }
+          body {
+            font-family: system-ui, -apple-system, "Segoe UI", sans-serif;
+            background: linear-gradient(160deg, #0f172a 0%, #1e293b 100%);
+            min-height: 100vh; color: #e2e8f0;
+          }
+          a { color: #7dd3fc; }
+          .wrap { max-width: 960px; margin: 0 auto; padding: 0 1rem 4rem; }
+          nav {
+            display: flex; align-items: center; justify-content: space-between;
+            padding: 1.2rem 0;
+          }
+          .logo {
+            font-size: 1.4rem; font-weight: 800; letter-spacing: .5px;
+            color: #e2e8f0; text-decoration: none;
+          }
+          .logo span { color: #38bdf8; }
+          nav .links a {
+            margin-left: 1.2rem; text-decoration: none;
+            font-weight: 600; font-size: .95rem;
+          }
+          .hero { text-align: center; padding: 3.5rem 0 2.5rem; }
+          .hero h1 { font-size: 2.6rem; letter-spacing: .5px; }
+          .tag { margin-top: .8rem; color: #94a3b8; font-size: 1.05rem; }
+          .ver {
+            display: inline-block; margin-top: 1rem; padding: .2rem .7rem;
+            background: rgba(56,189,248,.15); color: #7dd3fc;
+            border: 1px solid rgba(56,189,248,.3); border-radius: 999px;
+            font-size: .85rem; font-weight: 600;
+          }
+          .cta {
+            margin-top: 1.8rem; display: flex; gap: .8rem;
+            justify-content: center; flex-wrap: wrap;
+          }
+          a.btn {
+            display: inline-block; padding: .8rem 1.6rem;
+            background: rgba(56,189,248,.15); color: #e0f2fe;
+            border: 1px solid rgba(56,189,248,.3); border-radius: 12px;
+            text-decoration: none; font-weight: 700; font-size: .95rem;
+            transition: background .15s, transform .15s;
+          }
+          a.btn:hover { background: rgba(56,189,248,.28); transform: translateY(-1px); }
+          a.btn.primary { background: #0284c7; border-color: #0284c7; color: #fff; }
+          a.btn.primary:hover { background: #0369a1; }
+          a.btn small { color: #7dd3fc; font-weight: 400; }
+          section { margin-top: 3rem; }
+          h2.sec { font-size: 1.3rem; margin-bottom: 1rem; }
+          .grid {
+            display: grid; gap: 1rem;
+            grid-template-columns: repeat(auto-fit, minmax(210px, 1fr));
+          }
+          .feat {
+            background: rgba(255,255,255,.04);
+            border: 1px solid rgba(255,255,255,.08);
+            border-radius: 14px; padding: 1.2rem 1.3rem;
+          }
+          .feat b { display: block; margin-bottom: .35rem; color: #e0f2fe; }
+          .feat p { font-size: .88rem; color: #94a3b8; line-height: 1.6; }
+          .notice {
+            margin-top: 3rem; padding: 1.2rem 1.4rem;
+            background: rgba(251,191,36,.08);
+            border: 1px solid rgba(251,191,36,.3);
+            border-radius: 14px; color: #fde68a;
+            font-size: .92rem; line-height: 1.8;
+          }
+          .notice b { color: #fbbf24; }
+          .foot {
+            margin-top: 3rem; text-align: center;
+            font-size: .8rem; color: #64748b;
+          }
+          .foot a { color: #7dd3fc; text-decoration: none; }
+          /* download sub-page */
+          .card {
+            max-width: 560px; margin: 2rem auto 0;
+            background: rgba(255,255,255,.04);
+            border: 1px solid rgba(255,255,255,.08);
+            border-radius: 20px; padding: 2.5rem 2rem;
+            backdrop-filter: blur(8px);
+          }
+          .card .logo { font-size: 2rem; }
+          .desc { margin-top: 1rem; color: #94a3b8; font-size: .95rem; line-height: 1.6; }
+          .group { margin-top: 1.8rem; }
+          .group h2 {
+            font-size: .8rem; text-transform: uppercase; letter-spacing: 1px;
+            color: #64748b; margin-bottom: .7rem;
+          }
+          .group a.btn {
+            display: flex; align-items: center; justify-content: space-between;
+            padding: .85rem 1.1rem; margin-bottom: .6rem;
+          }
+          .group a.btn small { color: #7dd3fc; font-weight: 400; }
+          .card .foot { margin-top: 1.8rem; text-align: left; }
+          CSSEOF
+
+          # Landing page — the official site front door.
           cat > site/index.html <<EOF
           <!doctype html>
           <html lang="zh-CN">
           <head>
             <meta charset="utf-8">
             <meta name="viewport" content="width=device-width, initial-scale=1">
-            <title>HashVPN 下载</title>
-            <style>
-              * { box-sizing: border-box; margin: 0; }
-              body {
-                font-family: system-ui, -apple-system, "Segoe UI", sans-serif;
-                background: linear-gradient(160deg, #0f172a 0%, #1e293b 100%);
-                min-height: 100vh; color: #e2e8f0;
-                display: flex; justify-content: center; padding: 3rem 1rem;
-              }
-              .card {
-                width: 100%; max-width: 560px; height: fit-content;
-                background: rgba(255,255,255,.04);
-                border: 1px solid rgba(255,255,255,.08);
-                border-radius: 20px; padding: 2.5rem 2rem;
-                backdrop-filter: blur(8px);
-              }
-              .logo { font-size: 2rem; font-weight: 800; letter-spacing: .5px; }
-              .logo span { color: #38bdf8; }
-              .ver {
-                display: inline-block; margin-top: .6rem; padding: .2rem .7rem;
-                background: rgba(56,189,248,.15); color: #7dd3fc;
-                border: 1px solid rgba(56,189,248,.3); border-radius: 999px;
-                font-size: .85rem; font-weight: 600;
-              }
-              .desc { margin-top: 1rem; color: #94a3b8; font-size: .95rem; line-height: 1.6; }
-              .group { margin-top: 1.8rem; }
-              .group h2 {
-                font-size: .8rem; text-transform: uppercase; letter-spacing: 1px;
-                color: #64748b; margin-bottom: .7rem;
-              }
-              a.btn {
-                display: flex; align-items: center; justify-content: space-between;
-                padding: .85rem 1.1rem; margin-bottom: .6rem;
-                background: rgba(56,189,248,.12); color: #e0f2fe;
-                border: 1px solid rgba(56,189,248,.25); border-radius: 12px;
-                text-decoration: none; font-weight: 600; font-size: .95rem;
-                transition: background .15s, transform .15s;
-              }
-              a.btn:hover { background: rgba(56,189,248,.22); transform: translateY(-1px); }
-              a.btn small { color: #7dd3fc; font-weight: 400; }
-              .foot { margin-top: 1.8rem; font-size: .8rem; color: #64748b; }
-              .foot a { color: #7dd3fc; text-decoration: none; }
-            </style>
+            <title>HashVPN — 简洁的跨平台代理客户端</title>
+            <meta name="description" content="HashVPN：基于 sing-box 内核的极简跨平台代理客户端。Windows / Android / iOS。">
+            <link rel="stylesheet" href="style.css">
           </head>
           <body>
-            <div class="card">
-              <div class="logo">Hash<span>VPN</span></div>
-              <span class="ver">v$VER</span>
-              <p class="desc">基于 sing-box 内核的代理客户端。应用内「检查更新」可自动下载安装；下方为手动下载入口。</p>
+            <div class="wrap">
+              <nav>
+                <a class="logo" href="index.html">Hash<span>VPN</span></a>
+                <div class="links">
+                  <a href="download.html">下载</a>
+                  <a href="https://github.com/Eternity-Sky/HashVPN">源码</a>
+                </div>
+              </nav>
 
-              <div class="group">
-                <h2>Windows</h2>
-                <a class="btn" href="$REL/hashvpn-windows-x64.zip">
-                  Windows x64 (.zip)<small>$(du -h "$SITE/hashvpn-windows-x64.zip" | cut -f1)</small>
-                </a>
+              <div class="hero">
+                <h1>HashVPN</h1>
+                <span class="ver">v$VER</span>
+                <p class="tag">一键连接，实时速率。基于 sing-box 内核的极简代理客户端。</p>
+                <div class="cta">
+                  <a class="btn primary" href="download.html">立即下载</a>
+                  <a class="btn" href="https://github.com/Eternity-Sky/HashVPN">GitHub 源码</a>
+                </div>
               </div>
 
-              <div class="group">
-                <h2>Android — 按设备架构选择</h2>
-                <a class="btn" href="$REL/hashvpn-android-arm64-v8a.apk">
-                  ARM64 (arm64-v8a)<small>$(du -h "$SITE/hashvpn-android-arm64-v8a.apk" | cut -f1)</small>
-                </a>
-                <a class="btn" href="$REL/hashvpn-android-armeabi-v7a.apk">
-                  ARMv7 (armeabi-v7a)<small>$(du -h "$SITE/hashvpn-android-armeabi-v7a.apk" | cut -f1)</small>
-                </a>
-                <a class="btn" href="$REL/hashvpn-android-x86_64.apk">
-                  x86_64<small>$(du -h "$SITE/hashvpn-android-x86_64.apk" | cut -f1)</small>
-                </a>
-                <a class="btn" href="$REL/hashvpn-android.apk">
-                  Universal（全平台，体积最大）<small>$(du -h "$SITE/hashvpn-android.apk" | cut -f1)</small>
-                </a>
-              </div>
+              <section>
+                <h2 class="sec">特性</h2>
+                <div class="grid">
+                  <div class="feat"><b>极简体验</b><p>一个按钮完成连接，全程无需手动配置。</p></div>
+                  <div class="feat"><b>实时统计</b><p>上下行速率与流量消耗一目了然。</p></div>
+                  <div class="feat"><b>sing-box 内核</b><p>VLESS 等主流协议，性能与兼容性兼顾。</p></div>
+                  <div class="feat"><b>多平台客户端</b><p>Windows、Android、iOS 官方安装包；macOS / Linux 可自行编译。</p></div>
+                  <div class="feat"><b>应用内更新</b><p>检查更新后一键下载安装，无需手动找包。</p></div>
+                  <div class="feat"><b>客户端开源</b><p>界面与核心代码公开，可自行审计、编译与二次开发。</p></div>
+                </div>
+              </section>
 
-              <div class="group">
-                <h2>iOS — 未签名 IPA</h2>
-                <a class="btn" href="$REL/hashvpn-ios.ipa">
-                  iOS IPA (arm64)<small>$(du -h "$SITE/hashvpn-ios.ipa" | cut -f1)</small>
-                </a>
-                <p class="desc" style="margin-top:.4rem">未签名包，需通过 AltStore / SideStore / TrollStore 等方式签名后安装。</p>
-              </div>
+              <section class="notice">
+                <b>付费软件 · 客户端开源</b><br>
+                HashVPN 是付费项目：使用需要购买兑换码激活。客户端源码在 GitHub
+                开源，供学习、审计与自行编译；节点服务、授权与兑换码系统属于
+                付费内容，不随客户端开源。未激活状态下无法连接。
+              </section>
 
               <p class="foot">
-                <a href="version.json">version.json</a> ·
-                <a href="https://github.com/Eternity-Sky/HashVPN/releases">GitHub Releases</a>
+                <a href="download.html">下载客户端</a> ·
+                <a href="https://github.com/Eternity-Sky/HashVPN">GitHub 仓库</a> ·
+                <a href="version.json">version.json</a>
               </p>
             </div>
           </body>
           </html>
           EOF
+
+          # Download sub-page — per-platform packages.
+          cat > site/download.html <<EOF
+          <!doctype html>
+          <html lang="zh-CN">
+          <head>
+            <meta charset="utf-8">
+            <meta name="viewport" content="width=device-width, initial-scale=1">
+            <title>HashVPN 下载</title>
+            <link rel="stylesheet" href="style.css">
+          </head>
+          <body>
+            <div class="wrap">
+              <nav>
+                <a class="logo" href="index.html">Hash<span>VPN</span></a>
+                <div class="links">
+                  <a href="index.html">首页</a>
+                  <a href="https://github.com/Eternity-Sky/HashVPN">源码</a>
+                </div>
+              </nav>
+
+              <div class="card">
+                <div class="logo">Hash<span>VPN</span></div>
+                <span class="ver">v$VER</span>
+                <p class="desc">基于 sing-box 内核的代理客户端。应用内「检查更新」可自动下载安装；下方为手动下载入口。使用需兑换码激活。</p>
+
+                <div class="group">
+                  <h2>Windows</h2>
+                  <a class="btn" href="$REL/hashvpn-windows-x64.zip">
+                    Windows x64 (.zip)<small>$(du -h "$SITE/hashvpn-windows-x64.zip" | cut -f1)</small>
+                  </a>
+                </div>
+
+                <div class="group">
+                  <h2>Android — 按设备架构选择</h2>
+                  <a class="btn" href="$REL/hashvpn-android-arm64-v8a.apk">
+                    ARM64 (arm64-v8a)<small>$(du -h "$SITE/hashvpn-android-arm64-v8a.apk" | cut -f1)</small>
+                  </a>
+                  <a class="btn" href="$REL/hashvpn-android-armeabi-v7a.apk">
+                    ARMv7 (armeabi-v7a)<small>$(du -h "$SITE/hashvpn-android-armeabi-v7a.apk" | cut -f1)</small>
+                  </a>
+                  <a class="btn" href="$REL/hashvpn-android-x86_64.apk">
+                    x86_64<small>$(du -h "$SITE/hashvpn-android-x86_64.apk" | cut -f1)</small>
+                  </a>
+                  <a class="btn" href="$REL/hashvpn-android.apk">
+                    Universal（全平台，体积最大）<small>$(du -h "$SITE/hashvpn-android.apk" | cut -f1)</small>
+                  </a>
+                </div>
+
+                <div class="group">
+                  <h2>iOS — 未签名 IPA</h2>
+                  <a class="btn" href="$REL/hashvpn-ios.ipa">
+                    iOS IPA (arm64)<small>$(du -h "$SITE/hashvpn-ios.ipa" | cut -f1)</small>
+                  </a>
+                  <p class="desc" style="margin-top:.4rem">未签名包，需通过 AltStore / SideStore / TrollStore 等方式签名后安装。</p>
+                </div>
+
+                <p class="foot">
+                  <a href="index.html">← 返回首页</a> ·
+                  <a href="version.json">version.json</a> ·
+                  <a href="https://github.com/Eternity-Sky/HashVPN/releases">GitHub Releases</a>
+                </p>
+              </div>
+            </div>
+          </body>
+          </html>
+          EOF
           cat site/version.json
-      # Keep the Worker's /version.json fresh — it is one of the app's
-      # update-check endpoints and the only one reachable without a
-      # GitHub proxy. Single KV write per build; file mirroring stays
-      # removed (that was the quota hog).
-      - name: Publish version.json to Worker
-        continue-on-error: true
-        env:
-          ADMIN_KEY: ${{ secrets.HASHVPN_ADMIN_KEY }}
-        run: |
-          curl -fsS --retry 3 --max-time 60 -X PUT \
-            "https://123.s5a.cc.cd/api/admin/version" \
-            -H "Authorization: Bearer $ADMIN_KEY" \
-            -H "content-type: application/json" \
-            --data-binary @site/version.json
-      # NOTE: no Worker/KV file mirror step — each file upload costs
-      # dozens of KV writes and the free tier caps at 1k/day; the
-      # license system needs that quota. Downloads use GitHub Releases
-      # + gh-proxy mirrors instead.
+      # NOTE: nothing is published to the license Worker anymore — the
+      # domain is unreachable on some networks and KV writes cost quota
+      # the license system needs. Downloads use GitHub Releases +
+      # gh-proxy mirrors; version.json lives on Pages + the release.
       - name: Publish GitHub Release
         uses: softprops/action-gh-release@v2
         with:
           tag_name: v${{ env.APP_VERSION }}
           name: HashVPN v${{ env.APP_VERSION }}
-          body: "Automated build from GitHub Actions."
+          body_path: release-notes.md
           files: |
             site/downloads/hashvpn-windows-x64.zip
             site/downloads/hashvpn-android.apk

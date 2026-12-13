@@ -115,7 +115,7 @@ class _SettingsPageState extends State<SettingsPage> {
         content: Text(info.updateAvailable
             ? '当前版本：${info.currentVersion}\n'
                 '最新版本：${info.latestVersion}\n\n'
-                '${info.notes ?? ''}'
+                '更新日志：\n${info.notes ?? '无'}'
             : '当前版本：${info.currentVersion}\n'
                 '最新版本：${info.latestVersion}'),
         actions: [

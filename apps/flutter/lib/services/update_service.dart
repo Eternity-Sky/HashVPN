@@ -10,14 +10,12 @@ class UpdateService {
       : endpoints = endpoints ?? _defaultEndpoints;
 
   /// Update check probes ALL sources and keeps the NEWEST version —
-  /// a stale mirror (e.g. our Worker when its KV write quota is
-  /// exhausted) must never shadow a fresher GitHub release.
+  /// a stale mirror must never shadow a fresher GitHub release.
   static const _defaultEndpoints = [
     'https://gh-proxy.com/https://github.com/Eternity-Sky/HashVPN'
         '/releases/latest/download/version.json',
     'https://gh-proxy.com/https://eternity-sky.github.io/HashVPN'
         '/version.json',
-    'https://123.s5a.cc.cd/version.json',
   ];
 
   final List<String> endpoints;
