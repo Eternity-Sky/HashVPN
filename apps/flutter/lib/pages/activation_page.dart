@@ -4,6 +4,7 @@ import 'package:provider/provider.dart';
 import '../providers/license_controller.dart';
 import '../services/license_service.dart';
 import '../services/log_export.dart';
+import '../services/update_flow.dart';
 
 /// Activation gate: enter a redemption code to unlock the app.
 /// Shown whenever [LicenseController.phase] is not active.
@@ -16,6 +17,7 @@ class ActivationPage extends StatefulWidget {
 
 class _ActivationPageState extends State<ActivationPage> {
   final _controller = TextEditingController();
+  final _update = UpdateFlow();
   bool _busy = false;
   bool _exporting = false;
   String? _error;
@@ -169,6 +171,30 @@ class _ActivationPageState extends State<ActivationPage> {
                     ),
                 ],
                 const SizedBox(height: 32),
+                // Update check works pre-activation too — a broken
+                // license server shouldn't block getting a fixed build.
+                ValueListenableBuilder<bool>(
+                  valueListenable: _update.checking,
+                  builder: (_, checking, __) => TextButton.icon(
+                    onPressed: checking || _update.downloading.value
+                        ? null
+                        : () => _update.run(context),
+                    icon: checking
+                        ? const SizedBox(
+                            width: 14,
+                            height: 14,
+                            child: CircularProgressIndicator(
+                                strokeWidth: 2))
+                        : const Icon(Icons.system_update_alt_rounded,
+                            size: 15),
+                    label: const Text('检查更新',
+                        style: TextStyle(fontSize: 12)),
+                    style: TextButton.styleFrom(
+                        visualDensity: VisualDensity.compact,
+                        foregroundColor:
+                            theme.colorScheme.onSurfaceVariant),
+                  ),
+                ),
                 // Standalone diagnostics export — visible even before
                 // a license exists, for reporting activation failures.
                 TextButton.icon(

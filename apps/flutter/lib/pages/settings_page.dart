@@ -164,12 +164,39 @@ class _LicenseTile extends StatelessWidget {
       title: const Text('兑换码授权'),
       subtitle: Text(subtitle, style: theme.textTheme.bodySmall),
       trailing: lic.isActive
-          ? null
+          ? TextButton(
+              onPressed: () => _confirmChangeCode(context, lic),
+              child: const Text('更换'),
+            )
           : TextButton(
               onPressed: () => lic.refresh(force: true),
               child: const Text('重试'),
             ),
     );
+  }
+
+  /// Clears the stored license and returns to the activation page —
+  /// the root widget swaps automatically when the phase flips.
+  static Future<void> _confirmChangeCode(
+      BuildContext context, LicenseController lic) async {
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('更换兑换码'),
+        content: const Text('将清除当前授权并返回激活页面，输入新兑换码后重新激活。确定继续？'),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(ctx).pop(false),
+            child: const Text('取消'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.of(ctx).pop(true),
+            child: const Text('更换'),
+          ),
+        ],
+      ),
+    );
+    if (ok == true) await lic.deactivate();
   }
 }
 
