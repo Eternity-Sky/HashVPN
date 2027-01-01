@@ -28,6 +28,14 @@ class _ActivationPageState extends State<ActivationPage> {
       'invalid_code' => '兑换码无效',
       'disabled' || 'revoked' => '该兑换码已被禁用',
       'max_uses' => '该兑换码使用次数已达上限',
+      'server_unreachable' => '激活服务器暂时无法连接，请检查网络后重试',
+      'dns_failed' => '无法解析服务器地址，请检查网络或更换 DNS',
+      'connection_timeout' || 'request_timeout' => '连接服务器超时，请稍后重试',
+      'connection_refused' => '服务器拒绝了连接，请稍后重试',
+      'tls_handshake_failed' => '安全连接失败，请检查网络环境后重试',
+      'socket_error' => '网络连接异常，请检查网络后重试',
+      'invalid_response' || 'json_decode_failed' || 'http_error' =>
+        '服务器响应异常，请稍后重试',
       'network' => '网络错误，请检查连接后重试',
       _ => '激活失败（$code），可点击下方导出日志反馈',
     };

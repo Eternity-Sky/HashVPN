@@ -115,44 +115,117 @@ class LicenseController extends ChangeNotifier {
     if (_licenseId == null) {
       _phase = LicensePhase.needCode;
       AppLog.i('lic', 'init -> needCode (no stored license)');
+      unawaited(_probeHealth());
       notifyListeners();
       return;
     }
     AppLog.i('lic', 'init -> refresh (license ${_licenseId!.substring(0, 8)}…)');
+    unawaited(_probeHealth());
     await refresh();
     _timer ??= Timer.periodic(_checkInterval, (_) => refresh());
   }
 
-  /// Redeem [code]; throws [LicenseException] with a server error code.
-  Future<void> activate(String code) async {
-    AppLog.i('lic', 'redeem attempt (code ${code.trim()})');
+  /// Startup liveness probe — logs whether the license server is
+  /// reachable so diagnostics can separate "server down" from
+  /// "bad code" before any redeem attempt.
+  Future<void> _probeHealth() async {
     try {
-      final res = await _service.redeem(code.trim(), device: _deviceId ?? '');
-      if (!res.ok || res.licenseId == null) {
-        AppLog.w('lic', 'redeem rejected: ${res.error ?? 'invalid'}');
-        throw LicenseException(res.error ?? 'invalid');
+      await _service.healthError();
+    } catch (_) {}
+  }
+
+  /// Auto-retry backoff for transport/server failures only. Business
+  /// errors (invalid_code, disabled, revoked, max_uses, 4xx) are
+  /// final — retrying them just spams the server.
+  static const _retryDelays = [
+    Duration(seconds: 2),
+    Duration(seconds: 5),
+    Duration(seconds: 15),
+  ];
+
+  static bool _isRetryable(String code) {
+    if (_retryableCodes.contains(code)) return true;
+    if (code.startsWith('http_')) {
+      final s = int.tryParse(code.substring(5));
+      return s != null && s >= 500;
+    }
+    return false;
+  }
+
+  static const _retryableCodes = {
+    'dns_failed',
+    'connection_timeout',
+    'connection_refused',
+    'tls_handshake_failed',
+    'socket_error',
+    'request_timeout',
+    'server_unreachable',
+    'unknown_error',
+  };
+
+  /// Redeem [code]; throws [LicenseException] with a server error code.
+  ///
+  /// Flow: health gate -> redeem with transport-error backoff
+  /// (immediate, +2s, +5s, +15s — 4 attempts max). Business errors
+  /// return immediately; a fresh user tap starts a new sequence.
+  Future<void> activate(String code) async {
+    // Mask the code in logs — never write the full activation code.
+    final masked = code.trim().length > 6
+        ? '${code.trim().substring(0, 3)}…${code.trim().substring(code.trim().length - 2)}'
+        : '***';
+    AppLog.i('lic', 'redeem attempt (code $masked)');
+
+    // Health gate: don't burn a redeem request when the server isn't
+    // even reachable — the failure would be identical anyway.
+    String? healthErr;
+    try {
+      healthErr = await _service.healthError();
+    } catch (_) {
+      healthErr = 'unknown_error';
+    }
+    if (healthErr != null) {
+      AppLog.w('lic', 'health gate failed: $healthErr');
+      throw const LicenseException('server_unreachable');
+    }
+
+    for (var attempt = 0; ; attempt++) {
+      try {
+        final res =
+            await _service.redeem(code.trim(), device: _deviceId ?? '');
+        if (!res.ok || res.licenseId == null) {
+          AppLog.w('lic', 'redeem rejected: ${res.error ?? 'invalid'}');
+          throw LicenseException(res.error ?? 'invalid');
+        }
+        AppLog.i('lic', 'redeem ok: license=${res.licenseId} '
+            'expiresAt=${res.expiresAt}');
+        _code = code.trim().toUpperCase();
+        _licenseId = res.licenseId;
+        _expiresAt = res.expiresAt ?? -1;
+        _lastOkCheck = DateTime.now();
+        final prefs = await SharedPreferences.getInstance();
+        await prefs.setString(_kCode, _code!);
+        await prefs.setString(_kId, _licenseId!);
+        await prefs.setInt(_kExp, _expiresAt);
+        await prefs.setInt(_kLastOk, _lastOkCheck!.millisecondsSinceEpoch);
+        _phase = LicensePhase.active;
+        _lockReason = null;
+        _timer ??= Timer.periodic(_checkInterval, (_) => refresh());
+        notifyListeners();
+        return;
+      } on LicenseException catch (e) {
+        if (_isRetryable(e.code) && attempt < _retryDelays.length) {
+          AppLog.w('lic',
+              'redeem retry in ${_retryDelays[attempt].inSeconds}s '
+              '(attempt ${attempt + 1}, type=${e.code})');
+          await Future<void>.delayed(_retryDelays[attempt]);
+          continue;
+        }
+        AppLog.e('lic', 'redeem failed: ${e.code}');
+        rethrow;
+      } catch (e) {
+        AppLog.e('lic', 'redeem failed: $e');
+        rethrow;
       }
-      AppLog.i('lic', 'redeem ok: license=${res.licenseId} '
-          'expiresAt=${res.expiresAt}');
-      _code = code.trim().toUpperCase();
-      _licenseId = res.licenseId;
-      _expiresAt = res.expiresAt ?? -1;
-      _lastOkCheck = DateTime.now();
-      final prefs = await SharedPreferences.getInstance();
-      await prefs.setString(_kCode, _code!);
-      await prefs.setString(_kId, _licenseId!);
-      await prefs.setInt(_kExp, _expiresAt);
-      await prefs.setInt(_kLastOk, _lastOkCheck!.millisecondsSinceEpoch);
-      _phase = LicensePhase.active;
-      _lockReason = null;
-      _timer ??= Timer.periodic(_checkInterval, (_) => refresh());
-      notifyListeners();
-    } on LicenseException catch (e) {
-      AppLog.e('lic', 'redeem failed: ${e.code}');
-      rethrow;
-    } catch (e) {
-      AppLog.e('lic', 'redeem failed: $e');
-      rethrow;
     }
   }
 
